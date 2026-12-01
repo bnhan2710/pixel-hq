@@ -1251,11 +1251,12 @@ export default class Agents extends View {
     cx.notify();
   }
 
-  nudge(a, cx) {
+  nudge(a, cx, otherSpace = false) {
     const now = Date.now();
     this.hint = { addr: a.address, text: "nudged! ⚡", until: now + 3500 };
     this.nudged.set(a.address, now + 3000);
-    run("pane.focus", { pane: a.pane });
+    if (otherSpace) run("agent.focus", { terminal: a.address });
+    else run("pane.focus", { pane: a.pane });
     cx.notify();
   }
 
@@ -1816,9 +1817,10 @@ export default class Agents extends View {
       this.drag = null;
       if (!d.moved) {
         const clicked = list.find((x) => x.address === d.addr);
+        const otherSpace = Boolean(allSpaces && clicked && clicked.space !== focused()?.space);
         const isLongIdle = clicked?.status === "idle" && this.waitOf(clicked.address, clicked.status, now) >= IDLE_SNOOZE;
-        if (allSpaces && clicked && clicked.space !== focused()?.space) run("agent.focus", { terminal: clicked.address });
-        else if (isLongIdle) this.nudge(clicked, cx);
+        if (isLongIdle) this.nudge(clicked, cx, otherSpace);
+        else if (otherSpace) run("agent.focus", { terminal: clicked.address });
         else run("pane.focus", { pane: d.pane });
       } else { this.gridDrop?.(d.addr); localStorage.setItem("petpos", JSON.stringify(this.petpos)); }
       cx.notify();

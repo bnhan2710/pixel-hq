@@ -371,6 +371,16 @@ export default class Agents extends View {
     loadNames(cx);
     cx.timer.every(3000, loadNames);
     this.folded = new Set();
+    if (!checking() && window()?.platform === "macos") cx.spawn(async (cx) => {
+      // Older updaters may fall back to a file list that predates this optional panel.
+      const linked = await import("./linked-sessions.js").catch(() => null);
+      if (!linked) return;
+      this.linkedSessions = new linked.ClaudeLinkedSessions();
+      cx.timer.every(5000, (cx) => {
+        if (!narrow()) this.linkedSessions.refresh(cx, true);
+      });
+      cx.notify();
+    });
     // Where the person dragged each pet: fractions of the panel, kept across restarts.
     try { this.petpos = JSON.parse(localStorage.getItem("petpos") ?? "{}"); } catch { this.petpos = {}; }
     this.drag = null;
@@ -2209,6 +2219,7 @@ export default class Agents extends View {
         ));
     };
 
+    const linkedSessions = collapsed ? null : this.linkedSessions?.render(cx, t);
     return v_flex()
       .id("farm-root")
       .size_full()
@@ -2217,6 +2228,7 @@ export default class Agents extends View {
       .border_t(1)
       .border_color(t.border)
       .text_size(13)
+      .when(Boolean(linkedSessions), (el) => el.child(linkedSessions))
       .when(!collapsed, (el) =>
         el.child(div().px(10).pt(10).pb(2).flex_none().child(
           div().relative().h(30).w_full().child(div().absolute().left(2).right(2).bottom(-2).h(2).bg("#11111b"))

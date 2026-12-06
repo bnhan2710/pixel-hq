@@ -132,7 +132,7 @@ Herdr does not know how full an agent's context is, so each agent has its own wa
 
 > Set my Claude Code status line (`statusLine` in `~/.claude/settings.json`) to `sh ~/.config/herdr-app/mods/company-agents/claude-statusline.sh`, keeping the rest of my settings. If I already have a status line, tell me first.
 
-- **Linked Claude Desktop sessions (macOS):** if Python 3 and saved local Desktop sessions are available, the sidebar shows **Claude sessions** for the current project. Click a child to resume its conversation in its saved worktree or focus its open Herdr tab. Pixel HQ reads local session metadata and checks that transcript files exist.
+- **Linked Claude Desktop sessions (macOS):** if Python 3 and saved local Desktop sessions are available, the sidebar shows **Sessions with child sessions** for the current project. Each top-level row is a session with at least one saved child. Click a child to resume its conversation in its saved worktree or focus its open Herdr tab. Pixel HQ reads local session metadata and checks that transcript files exist.
 - **Claude Code's shell commands and sub-agents** (runners, rack LEDs and interns): a hook has to tell Herdr. [`claude-activity.py`](mods/company-agents/claude-activity.py) counts Bash commands in flight and running sub-agents and labels the terminal with them (`agent.jobs`, `agent.jobs_started`, `agent.threads`). It is opt-in and needs `python3`. One command adds the hooks to `~/.claude/settings.json`, keeping your own hooks and saving the original as `settings.json.pixel-hq.bak` (run it again any time, it never duplicates):
 
   ```sh

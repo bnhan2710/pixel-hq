@@ -2,6 +2,7 @@ import { div } from "gpui-kit";
 import { h_flex, v_flex } from "gpui-base";
 import { agents, appHome, checking, exec, focused, hc, home, notify, panes, run, spaces, terminals, window } from "herdr";
 
+const TITLE = "Sessions with child sessions";
 const ROW = 26;
 const MAX_ROWS = 6;
 
@@ -113,7 +114,7 @@ export class ClaudeLinkedSessions {
       run("tab.new", { space: context.space, name: row.title, folder: row.folder, argv: ["claude", "--resume", row.cliId] });
     } catch {
       this.opening.delete(row.id);
-      notify({ title: "Claude sessions", body: "Could not open this session.", level: "error" });
+      notify({ title: TITLE, body: "Could not open this session.", level: "error" });
       cx.notify();
     }
   }
@@ -163,7 +164,7 @@ export class ClaudeLinkedSessions {
 
     return v_flex().id("claude-linked-sessions").mx(10).mt(6).border_1().border_color(t.border).flex_none()
       .child(div().h(23).px(6).flex().items_center().font_family("JetBrains Mono")
-        .font_bold().text_size(10).text_color(t.accent).child("CLAUDE SESSIONS"))
+        .font_bold().text_size(10).text_color(t.accent).child(TITLE.toUpperCase()))
       .child(v_flex().id("claude-linked-rows").h(ROW * Math.min(MAX_ROWS, rows.length)).min_h(0)
         .overflow_y_scrollbar().children(rows));
   }

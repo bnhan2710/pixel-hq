@@ -375,7 +375,7 @@ export default class Agents extends View {
       // Older updaters may fall back to a file list that predates this optional panel.
       const linked = await import("./linked-sessions.js").catch(() => null);
       if (!linked) return;
-      this.linkedSessions = new linked.ClaudeLinkedSessions();
+      this.linkedSessions = new linked.SessionHistory();
       cx.timer.every(5000, (cx) => {
         if (!narrow()) this.linkedSessions.refresh(cx, true);
       });

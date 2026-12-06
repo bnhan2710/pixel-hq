@@ -1,117 +1,147 @@
 import { div } from "gpui-kit";
-import { h_flex, v_flex } from "gpui-base";
+import { h_flex, v_flex, InputState, Input } from "gpui-base";
 import { agents, appHome, checking, exec, focused, hc, home, notify, panes, run, spaces, terminals, window } from "herdr";
 
-const TITLE = "Sessions with child sessions";
+const TITLE = "All sessions";
+const PROVIDERS = { all: "All", claude: "Claude", codex: "Codex", gemini: "Gemini" };
 const ROW = 26;
 const MAX_ROWS = 6;
 
+function providerOf(agent) {
+  const kinds = [agent.app, agent.program?.key];
+  if (kinds.includes("claude-code") || kinds.includes("claude")) return "claude";
+  if (kinds.includes("codex")) return "codex";
+  if (kinds.includes("gemini-cli") || kinds.includes("gemini")) return "gemini";
+  return null;
+}
+
 function sessionContext() {
-  const win = window();
-  if (checking() || win?.platform !== "macos" || !win.visible) return null;
+  if (checking() || window()?.platform !== "macos") return null;
   const space = spaces().find((item) => item.active && !item.machine);
   if (!space) return null;
 
   const focus = focused();
-  const tabs = new Set(space.tabs.map((tab) => tab.id));
-  const paneFolders = panes().filter((pane) => tabs.has(pane.tab))
-    .map((pane) => pane.cwd).filter((folder) => folder && folder !== home());
-  const folders = focus?.cwd && focus.cwd !== home() ? [focus.cwd] : paneFolders;
-  const roots = [...new Set((folders.length ? folders : [space.folder])
-    .filter(Boolean).map((folder) => folder.split("/.claude/worktrees/")[0]))];
-  const addresses = agents()
-    .filter((agent) => agent.app === "claude-code" && !agent.address.includes("/"))
-    .map((agent) => agent.address);
+  const tabIds = new Set(space.tabs.map((tab) => tab.id));
+  const homeFolder = home();
+  const paneFolders = panes().filter((pane) => tabIds.has(pane.tab))
+    .map((pane) => pane.cwd).filter((folder) => folder && folder !== homeFolder);
+  const currentFolder = focus?.cwd && focus.cwd !== homeFolder ? focus.cwd : null;
+  const locations = currentFolder ? [currentFolder] : paneFolders.length ? paneFolders : [space.folder];
+  const folders = [...new Set(locations.filter(Boolean).map((folder) => folder.split("/.claude/worktrees/")[0]))];
+  if (!folders.length) return null;
 
-  return { space: space.id, folders: roots, focused: focus?.shown ?? focus?.terminal ?? null, addresses };
+  const candidates = agents().flatMap((agent) => {
+    if (agent.address.includes("/")) return [];
+    const provider = providerOf(agent);
+    return provider ? [{ address: agent.address, provider }] : [];
+  });
+  return {
+    space: space.id,
+    scope: JSON.stringify([space.id, ...folders]),
+    folders,
+    focused: focus?.shown ?? focus?.terminal ?? null,
+    candidates,
+  };
 }
 
-async function claudeProcess(address) {
+async function liveDetails(candidate) {
   try {
-    const result = await hc(["get", address, "--json"]);
+    const result = await hc(["get", candidate.address, "--json"]);
     if (result.code !== 0) return null;
     const terminal = JSON.parse(result.stdout);
-    const pid = terminal.foreground?.pid ?? terminal.pid;
-    if (terminal.state === "live" && Number.isInteger(pid)) return { address, pid };
-  } catch {}
-  return null;
+    if (terminal.state !== "live") return null;
+    return {
+      ...candidate,
+      pid: terminal.foreground?.pid ?? terminal.pid,
+      argv: terminal.foreground?.argv ?? terminal.argv,
+    };
+  } catch {
+    return null;
+  }
 }
 
-function containsActive(row) {
-  return row.active || row.children.some(containsActive);
+function liveKeys(row) {
+  return [...(row.terminal ? [row.id] : []), ...row.children.flatMap(liveKeys)];
 }
 
-function openIds(row) {
-  return [...(row.terminal ? [row.id] : []), ...row.children.flatMap(openIds)];
+function matchingTree(rows, query) {
+  return rows.flatMap((row) => {
+    if (`${row.title} ${row.folder}`.toLowerCase().includes(query)) return [row];
+    const children = matchingTree(row.children, query);
+    return children.length ? [{ ...row, children }] : [];
+  });
 }
 
-export class ClaudeLinkedSessions {
+export class SessionHistory {
   constructor() {
-    this.families = [];
+    this.provider = "all";
+    this.result = null;
     this.folded = new Set();
     this.opening = new Map();
     this.pending = false;
-    this.contextKey = null;
-    this.loadedScope = null;
+    this.requestKey = null;
+    this.lastScan = 0;
+    this.search = InputState.new({ placeholder: "Find a session" });
+    this.search.on("change", (_event, cx) => cx.notify());
   }
 
-  refresh(cx, force = false, context = sessionContext()) {
-    if (!context || this.pending) return;
-    const key = JSON.stringify(context);
-    if (!force && key === this.contextKey) return;
-    this.contextKey = key;
+  refresh(cx, periodic = false, request = sessionContext()) {
+    if (!request || this.pending || (periodic && window()?.visible === false)) return;
+    const key = JSON.stringify(request);
+    if (this.requestKey === key && (!periodic || Date.now() - this.lastScan < 12000)) return;
+    this.requestKey = key;
+    this.lastScan = Date.now();
     this.pending = true;
 
     cx.spawn(async (cx) => {
+      const currentKey = () => JSON.stringify(sessionContext());
       try {
-        const live = (await Promise.all(context.addresses.map(claudeProcess))).filter(Boolean);
-        const script = appHome() + "/mods/company-agents/claude-linked-sessions.py";
-        const request = JSON.stringify({ folders: context.folders, focused: context.focused, live });
-        const result = await exec("python3", [script, request], { timeout: 6000 });
-        const families = result.code === 0 ? JSON.parse(result.stdout) : [];
-        if (JSON.stringify(sessionContext()) !== key) return;
+        const live = (await Promise.all(request.candidates.map(liveDetails))).filter(Boolean);
+        const script = appHome() + "/mods/company-agents/session-history.py";
+        const args = { folders: request.folders, focused: request.focused, live };
+        const result = await exec("python3", ["-B", script, JSON.stringify(args)], { timeout: 7500 });
+        if (result.code !== 0) throw new Error("Could not load saved sessions");
+        const rows = JSON.parse(result.stdout);
+        if (currentKey() !== key) return;
 
-        const scope = JSON.stringify([context.space, context.folders]);
-        const next = JSON.stringify(families);
-        const open = new Set(families.flatMap(openIds));
-        let changed = scope !== this.loadedScope || next !== this.lastSnapshot;
-        this.loadedScope = scope;
-        this.lastSnapshot = next;
-        this.families = families;
-        for (const [id, since] of this.opening) {
-          if (open.has(id) || Date.now() - since > 15000) {
+        const snapshot = JSON.stringify(rows);
+        let changed = this.result?.scope !== request.scope || this.result?.snapshot !== snapshot;
+        this.result = { scope: request.scope, snapshot, rows };
+        const active = new Set(rows.flatMap(liveKeys));
+        for (const [id, started] of this.opening) {
+          if (active.has(id) || Date.now() - started > 18000) {
             this.opening.delete(id);
             changed = true;
           }
         }
         if (changed) cx.notify();
       } catch {
-        // Claude Desktop and Python are optional on this host.
-        if (this.families.length && JSON.stringify(sessionContext()) === key) {
-          this.families = [];
-          this.lastSnapshot = null;
+        // Python and local provider histories are optional.
+        if (this.result && currentKey() === key) {
+          this.result = null;
           cx.notify();
         }
       } finally {
         this.pending = false;
-        if (JSON.stringify(sessionContext()) !== key) cx.notify();
+        if (currentKey() !== key) cx.notify();
       }
     });
   }
 
   open(row, cx) {
-    const context = sessionContext();
-    if (!context || this.opening.has(row.id)) return;
-    if (row.terminal && terminals().some((term) => term.address === row.terminal && term.state === "live")) {
+    const request = sessionContext();
+    if (!request || this.opening.has(row.id)) return;
+    if (row.terminal && terminals().some((terminal) => terminal.address === row.terminal && terminal.state === "live")) {
       run("agent.focus", { terminal: row.terminal });
       return;
     }
-    if (!row.available) return;
+    if (!row.available || !row.cliId) return;
 
+    const argv = [row.provider, row.provider === "codex" ? "resume" : "--resume", row.cliId];
     this.opening.set(row.id, Date.now());
     cx.notify();
     try {
-      run("tab.new", { space: context.space, name: row.title, folder: row.folder, argv: ["claude", "--resume", row.cliId] });
+      run("tab.new", { space: request.space, name: row.title, folder: row.folder, argv });
     } catch {
       this.opening.delete(row.id);
       notify({ title: TITLE, body: "Could not open this session.", level: "error" });
@@ -119,53 +149,82 @@ export class ClaudeLinkedSessions {
     }
   }
 
-  rows(row, depth, t) {
-    const folded = this.folded.has(row.id);
+  rows(row, depth, t, searching) {
+    const folded = !searching && this.folded.has(row.id);
     const opening = this.opening.has(row.id);
     const available = Boolean(row.terminal || row.available);
-    const line = h_flex().id("linked-" + row.id).h(ROW).pl(5 + Math.min(depth, 4) * 12).pr(6)
+    const line = h_flex().id("session-" + row.id).h(ROW).pl(5 + Math.min(depth, 4) * 12).pr(6)
       .gap(3).items_center().flex_none()
       .when(row.active, (el) => el.bg(t.raised));
     if (row.children.length) {
-      line.child(div().id("linked-fold-" + row.id).w(16).h(20).flex().items_center().justify_center()
-        .flex_none().cursor_pointer().text_color(t.muted)
-        .tooltip(folded ? "Expand linked sessions" : "Collapse linked sessions")
-        .on_click((_event, cx) => {
-          if (folded) this.folded.delete(row.id);
-          else this.folded.add(row.id);
-          cx.notify();
-        })
+      line.child(div().id("session-fold-" + row.id).w(16).h(20).flex().items_center().justify_center()
+        .flex_none().text_color(t.muted)
+        .when(!searching, (el) => el.cursor_pointer()
+          .tooltip(folded ? "Show child sessions" : "Hide child sessions")
+          .on_click((_event, cx) => {
+            if (folded) this.folded.delete(row.id);
+            else this.folded.add(row.id);
+            cx.notify();
+          }))
         .child(folded ? "▸" : "▾"));
     } else {
-      line.child(div().w(8).h(9).mb(5).border_l(1).border_b(1).border_color(t.border).flex_none());
+      line.child(div().w(16).h(20).flex().items_center().justify_center().flex_none()
+        .when(depth > 0, (el) => el.child(div().w(8).h(9).mb(5).border_l(1).border_b(1).border_color(t.border))));
     }
 
     const label = opening ? "Opening " + row.title : row.title;
-    const tip = available ? row.title : row.title + " · Saved transcript or worktree unavailable";
-    line.child(h_flex().id("linked-open-" + row.id).flex_1().min_w(0).h_full().gap(6).items_center()
-      .tooltip(tip)
+    const tip = [row.title, row.folder];
+    if (!available) tip.push("Saved transcript or worktree unavailable");
+    line.child(h_flex().id("session-open-" + row.id).flex_1().min_w(0).h_full().gap(5).items_center()
+      .tooltip(tip.join(" · "))
       .when(available && !opening, (el) => el.hover((s) => s.bg(t.hover)).cursor_pointer()
         .on_click((_event, cx) => this.open(row, cx)))
+      .child(div().w(40).flex_none().text_size(9)
+        .font_family("JetBrains Mono").text_color(t.accent).child(PROVIDERS[row.provider]))
       .child(div().flex_1().min_w(0).truncate().text_size(12)
         .text_color(available && !opening ? t.foreground : t.muted).child(label))
       .when(Boolean(row.terminal), (el) => el.child(div().w(5).h(5).bg(t.accent).flex_none())));
 
-    return [line, ...(folded ? [] : row.children.flatMap((child) => this.rows(child, depth + 1, t)))];
+    return [line, ...(folded ? [] : row.children.flatMap((child) => this.rows(child, depth + 1, t, searching)))];
+  }
+
+  providerButton(id, label, t) {
+    const selected = id === this.provider;
+    return div().id("session-provider-" + id).h(21).px(6).flex().items_center().flex_none()
+      .font_family("JetBrains Mono").text_size(10).cursor_pointer()
+      .text_color(selected ? t.accent : t.muted)
+      .when(selected, (el) => el.bg(t.raised))
+      .hover((s) => s.bg(t.hover))
+      .on_click((_event, cx) => {
+        this.provider = id;
+        cx.notify();
+      }).child(label);
   }
 
   render(cx, t) {
-    const context = sessionContext();
-    if (!context) return null;
-    this.refresh(cx, false, context);
-    if (this.loadedScope !== JSON.stringify([context.space, context.folders])) return null;
-    const selected = this.families.find(containsActive);
-    const rows = (selected ? [selected] : this.families).flatMap((row) => this.rows(row, 0, t));
-    if (!rows.length) return null;
+    const request = sessionContext();
+    if (!request) return null;
+    this.refresh(cx, false, request);
+    if (this.result?.scope !== request.scope || !this.result.rows.length) return null;
 
-    return v_flex().id("claude-linked-sessions").mx(10).mt(6).border_1().border_color(t.border).flex_none()
-      .child(div().h(23).px(6).flex().items_center().font_family("JetBrains Mono")
-        .font_bold().text_size(10).text_color(t.accent).child(TITLE.toUpperCase()))
-      .child(v_flex().id("claude-linked-rows").h(ROW * Math.min(MAX_ROWS, rows.length)).min_h(0)
-        .overflow_y_scrollbar().children(rows));
+    const data = this.result.rows;
+    const query = this.search.value().toLowerCase().trim();
+    const filtered = this.provider === "all" ? data : data.filter((row) => row.provider === this.provider);
+    const visible = query ? matchingTree(filtered, query) : filtered;
+    const rows = visible.flatMap((row) => this.rows(row, 0, t, Boolean(query)));
+    const empty = query ? "No matching sessions" : "No " + PROVIDERS[this.provider] + " sessions in this project";
+
+    return v_flex().id("saved-session-panel").mx(10).mt(6).border_1().border_color(t.border).flex_none()
+      .child(div().h(24).px(6).flex().items_center().font_family("JetBrains Mono")
+        .font_bold().text_size(10).text_color(t.accent).child(TITLE))
+      .child(h_flex().h(24).px(4).gap(3).flex_none().items_center().children(
+        Object.entries(PROVIDERS).map(([id, label]) => this.providerButton(id, label, t))))
+      .child(h_flex().h(27).px(6).items_center().flex_none()
+        .child(div().w_full().h(23).px(6).border_1().border_color(t.border)
+          .child(Input.new(this.search).h_full().text_size(11))))
+      .when(rows.length > 0, (el) => el.child(v_flex().id("saved-session-rows").h(ROW * Math.min(MAX_ROWS, rows.length))
+        .min_h(0).overflow_y_scrollbar().children(rows)))
+      .when(rows.length === 0, (el) => el.child(
+        div().h(ROW).px(6).flex().items_center().text_size(11).text_color(t.muted).child(empty)));
   }
 }

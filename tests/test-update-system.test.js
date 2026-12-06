@@ -6,7 +6,7 @@ const versionFile = "mods/company-agents/version.json";
 const modFile = "mods/company-agents/updater.js";
 const mainFile = "mods/company-agents/main.js";
 const linkedFiles = [
-  "mods/company-agents/claude-linked-sessions.py",
+  "mods/company-agents/session-history.py",
   "mods/company-agents/linked-sessions.js",
 ];
 const commitRef = "a".repeat(40);

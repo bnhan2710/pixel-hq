@@ -129,8 +129,13 @@ Herdr không biết context của agent đầy bao nhiêu, nên mỗi agent có 
 
 > Set my Claude Code status line (`statusLine` in `~/.claude/settings.json`) to `sh ~/.config/herdr-app/mods/company-agents/claude-statusline.sh`, keeping the rest of my settings. If I already have a status line, tell me first.
 
-- **Phiên liên kết trong Claude Desktop (macOS):** khi có Python 3 và phiên cục bộ đã lưu từ Claude Desktop, thanh bên hiện mục **Sessions with child sessions** cho dự án đang mở. Mỗi dòng cấp đầu là một phiên có ít nhất một phiên con đã lưu. Bấm phiên con để mở lại hội thoại trong worktree đã lưu hoặc chuyển tới tab Herdr đang mở. Pixel HQ đọc metadata phiên cục bộ và kiểm tra tệp lịch sử có tồn tại.
 - **Antigravity (`agy`):** không cần cài gì. Pixel HQ đọc file transcript cuộc trò chuyện trong `~/.gemini/antigravity-cli/brain/` (tìm hội thoại gần nhất của workspace trong `history.jsonl`) và tính số token (`input_tokens + cache_read_tokens`) so với cửa sổ context 1M token mỗi vài giây — đó là HP. SP đọc phần quota còn lại của gói từ đúng usage API mà `agy` CLI dùng (token ở `~/.gemini/antigravity-cli/antigravity-oauth-token`, tự refresh; `AGY_HOME` được tôn trọng với cài đặt lạ) và hiện ra bucket model eo hẹp nhất ([`agy-quota.py`](mods/company-agents/agy-quota.py)). macOS, Linux và Windows (SP cần `python3` hoặc `python`; script không mang credential riêng — nó đọc public OAuth pair từ chính binary `agy` đã cài và cache lại trong `~/.cache/pixel-hq/`).
+
+## Phiên đã lưu trên macOS
+
+Khi có Python 3, mục **All sessions** ở thanh bên hiển thị các phiên Claude Code, Codex và Gemini CLI đã lưu của dự án cục bộ đang mở, kể cả các Git worktree. Dùng các nút lọc theo công cụ hoặc ô **Find a session** để tìm phiên cần mở.
+
+Các phiên con đã liên kết trong Claude Desktop nằm ngay dưới phiên cha. Dùng mũi tên bên cạnh phiên cha để mở hoặc thu gọn danh sách. Bấm vào một phiên để chuyển đến tab Herdr đang mở hoặc tiếp tục hội thoại trong thư mục làm việc ban đầu.
 
 ## Làm việc nhóm không giẫm chân nhau
 

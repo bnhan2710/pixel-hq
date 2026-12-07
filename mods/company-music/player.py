@@ -381,23 +381,47 @@ def write_queue(data):
             except OSError:
                 pass
 
+def read_prefetch_pid():
+    try:
+        with open(PREFETCH_PID_FILE, "r", encoding="utf-8") as f:
+            pid = int(f.read().strip())
+        return pid if pid > 0 else None
+    except (OSError, ValueError):
+        return None
+
+def is_prefetch_worker(pid):
+    args = [sys.executable, os.path.abspath(__file__), "prefetch"]
+    try:
+        if sys.platform.startswith("linux"):
+            with open(f"/proc/{pid}/cmdline", "rb") as f:
+                return f.read() == b"\0".join(map(os.fsencode, args)) + b"\0"
+        result = run_cmd(["/bin/ps", "-ww", "-p", str(pid), "-o", "args="],
+                         capture_output=True, text=True, timeout=3)
+        if result.returncode != 0:
+            return False
+        commands = [" ".join(args)]
+        if sys.platform == "darwin":
+            # Framework builds can exec Python.app after launch.
+            framework = os.path.realpath(os.path.join(sys.base_prefix, "Resources/Python.app/Contents/MacOS/Python"))
+            commands.append(" ".join([framework, *args[1:]]))
+        return result.stdout.strip() in commands
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return False
+
 def kill_prefetch_worker():
-    if os.path.exists(PREFETCH_PID_FILE):
+    pid = read_prefetch_pid()
+    if pid is not None:
         try:
-            with open(PREFETCH_PID_FILE, "r", encoding="utf-8") as f:
-                content = f.read().strip()
-                pid = int(content) if content.isdigit() else None
-            if pid and pid > 0:
-                if sys.platform == "win32":
-                    run_cmd(["taskkill", "/F", "/PID", str(pid)], capture_output=True, timeout=2)
-                else:
-                    os.kill(pid, signal.SIGKILL)
-        except Exception:
+            if sys.platform == "win32":
+                run_cmd(["taskkill", "/F", "/PID", str(pid)], capture_output=True, timeout=2)
+            elif is_prefetch_worker(pid):
+                os.kill(pid, signal.SIGKILL)
+        except (OSError, subprocess.SubprocessError):
             pass
-        try:
-            os.remove(PREFETCH_PID_FILE)
-        except OSError:
-            pass
+    try:
+        os.remove(PREFETCH_PID_FILE)
+    except OSError:
+        pass
 
 def clear_queue():
     kill_prefetch_worker()
@@ -751,21 +775,18 @@ def extract_playlist_items(url, limit=25):
         return []
 
 def launch_prefetch_worker():
-    if os.path.exists(PREFETCH_PID_FILE):
-        try:
-            with open(PREFETCH_PID_FILE, "r", encoding="utf-8") as f:
-                content = f.read().strip()
-                pid = int(content) if content.isdigit() else None
-            if pid and pid == os.getpid():
+    pid = read_prefetch_pid()
+    if pid is not None:
+        if sys.platform == "win32":
+            if pid == os.getpid():
                 return
-            if pid and pid > 0:
-                try:
-                    os.kill(pid, 0)
-                    return
-                except OSError:
-                    pass
-        except Exception:
-            pass
+            try:
+                os.kill(pid, 0)
+                return
+            except OSError:
+                pass
+        elif is_prefetch_worker(pid):
+            return
     kill_prefetch_worker()
     py = sys.executable
     if sys.platform == "win32" and py.lower().endswith("python.exe"):

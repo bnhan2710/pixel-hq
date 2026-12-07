@@ -151,6 +151,8 @@ With Python 3 installed, **All sessions** in the sidebar shows saved Claude Code
 
 Linked Claude Desktop sessions appear under their parent. Use the arrow beside the parent to show or hide them. Click a session to focus its open Herdr tab or resume the saved conversation in its original working directory.
 
+Pixel HQ adds a named `SessionStart` hook to an existing Gemini CLI JSON settings file, preserving other settings and hooks. It records the session ID for the Herdr terminal so idle Gemini tabs can be focused by name. Restart Gemini once to load the hook. If Pixel HQ cannot identify an open Gemini session in the same folder, it avoids resuming a duplicate. Gemini conversations saved under macOS Seatbelt are listed and resumed with Seatbelt.
+
 ## Teamwork without collisions
 
 - **One floor, one office.** Each space is its own office: the desks show only the agents of the space you are looking at (the other floors have their own cards). To seat every agent of every space in one office instead, click the **All spaces** 4-square toggle in the header (or set `"props": { "allSpaces": true }` on the `company-agents` block as the default): the title becomes `ALL SPACES · N`, and clicking a pet from another space takes you to it.

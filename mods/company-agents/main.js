@@ -380,6 +380,7 @@ export default class Agents extends View {
         if (!narrow()) this.linkedSessions.refresh(cx, true);
       });
       cx.notify();
+      await linked.setupGeminiSessionHook?.();
     });
     // Where the person dragged each pet: fractions of the panel, kept across restarts.
     try { this.petpos = JSON.parse(localStorage.getItem("petpos") ?? "{}"); } catch { this.petpos = {}; }

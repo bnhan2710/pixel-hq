@@ -7,6 +7,7 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
@@ -198,7 +199,7 @@ def claude_rows(config, desktop_dir, roots):
         if not folder or (saved is None and not is_in_project(folder, roots)):
             continue
         recent = json_lines(path, end=True)
-        custom = next((row.get("customTitle") for row in reversed(recent + head)
+        custom = next((row.get("customTitle") for row in reversed(head + recent)
                        if row.get("type") == "custom-title" and title_text(row.get("customTitle"))), None)
         user = next((label for row in head if row.get("type") == "user"
                      and not row.get("isSidechain") and not row.get("isMeta")
@@ -223,6 +224,19 @@ def claude_rows(config, desktop_dir, roots):
                        parent_id=parent_id(record), local_id=key)
 
 
+def codex_metadata(path):
+    # Codex puts session_meta in the first line of a rollout. Read that line
+    # before spending time on conversation events from unrelated projects.
+    try:
+        with path.open("rb") as file:
+            row = json.loads(file.readline(READ_BYTES))
+    except (OSError, ValueError):
+        return {}
+    if isinstance(row, dict) and row.get("type") == "session_meta" and isinstance(row.get("payload"), dict):
+        return row["payload"]
+    return {}
+
+
 def codex_rows(config, roots):
     names = {}
     try:
@@ -238,20 +252,19 @@ def codex_rows(config, roots):
     except OSError:
         pass
     for path in (config / "sessions").glob("*/*/*/rollout-*.jsonl"):
-        head = json_lines(path)
-        meta = next((row["payload"] for row in head
-                     if row.get("type") == "session_meta" and isinstance(row.get("payload"), dict)), {})
+        meta = codex_metadata(path)
         folder = local_path(meta.get("cwd"))
         cli_id = session_uuid(meta.get("id") or meta.get("session_id"))
         source = meta.get("source")
         if not cli_id or not is_in_project(folder, roots) or (isinstance(source, dict) and "subagent" in source):
             continue
         named = names.get(cli_id, {})
-        first_user = next((title_text(row["payload"].get("message")) for row in head
-                           if row.get("type") == "event_msg" and isinstance(row.get("payload"), dict)
-                           and row["payload"].get("type") == "user_message"), None)
-        title = named.get("thread_name") or first_user or "Codex session"
-        yield make_row("codex", cli_id, folder, title, path, named.get("updated_at"))
+        title = named.get("thread_name")
+        if not title:
+            title = next((title_text(row["payload"].get("message")) for row in json_lines(path)
+                          if row.get("type") == "event_msg" and isinstance(row.get("payload"), dict)
+                          and row["payload"].get("type") == "user_message"), None)
+        yield make_row("codex", cli_id, folder, title or "Codex session", path, named.get("updated_at"))
 
 
 def gemini_metadata(path):
@@ -283,7 +296,11 @@ def gemini_metadata(path):
     return meta, first_user
 
 
-def gemini_rows(config, roots):
+def gemini_home_folder(home):
+    return Path(os.environ.get("GEMINI_CLI_HOME") or home).expanduser()
+
+
+def gemini_rows(config, roots, sandbox=None):
     temp = config / "tmp"
     if not temp.is_dir():
         return
@@ -315,10 +332,83 @@ def gemini_rows(config, roots):
             cli_id = session_uuid(meta.get("sessionId"))
             if cli_id and meta.get("kind") != "subagent":
                 title = meta.get("summary") or first_user or "Gemini session"
-                yield make_row("gemini", cli_id, folder, title, path, meta.get("lastUpdated"))
+                row = make_row("gemini", cli_id, folder, title, path, meta.get("lastUpdated"))
+                if row and sandbox:
+                    row["geminiSandbox"] = sandbox
+                yield row
 
 
-def running_sessions(terminals, rows, claude_config, focused):
+def gemini_session_marker(home, address):
+    if isinstance(address, str) and re.fullmatch(r"t[a-z0-9]+", address):
+        return home / ".cache/pixel-hq/gemini-sessions" / f"{address}.json"
+    return None
+
+
+def record_gemini_session(payload, home, address, pid):
+    marker = gemini_session_marker(home, address)
+    cli_id = session_uuid(payload.get("session_id"))
+    if marker is None or not cli_id or payload.get("hook_event_name") != "SessionStart":
+        return
+    marker.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    temporary = None
+    try:
+        with tempfile.NamedTemporaryFile(mode="w", dir=marker.parent, delete=False) as file:
+            temporary = Path(file.name)
+            json.dump({"sessionId": cli_id, "pid": pid}, file)
+        temporary.replace(marker)
+    finally:
+        if temporary is not None:
+            temporary.unlink(missing_ok=True)
+
+
+def resume_argument(provider, argv):
+    marker = "resume" if provider == "codex" else "--resume"
+    for index, arg in enumerate(argv or []):
+        candidate = argv[index + 1] if arg in (marker, "-r") and index + 1 < len(argv) else None
+        if isinstance(arg, str) and arg.startswith("--resume="):
+            candidate = arg.partition("=")[2]
+        if cli_id := session_uuid(candidate):
+            return cli_id
+    return None
+
+
+def gemini_session_in_terminal(term, home):
+    marker = gemini_session_marker(home, term.get("address"))
+    pid = term.get("pid")
+    if marker is not None and isinstance(pid, int) and pid > 0:
+        record = read_json(marker)
+        hook_pid = record.get("pid")
+        cli_id = session_uuid(record.get("sessionId"))
+        if cli_id and isinstance(hook_pid, int) and hook_pid > 0:
+            # The hook runs inside Gemini. For Seatbelt, the foreground job can
+            # be its launcher, with the Gemini process in the same group.
+            try:
+                if pid == hook_pid or os.getpgid(pid) == os.getpgid(hook_pid):
+                    return cli_id
+            except OSError:
+                pass
+    return resume_argument("gemini", term.get("argv"))
+
+
+def find_gemini_terminal(request, home):
+    folder = local_path(request["folder"])
+    roots = {folder.resolve()} if folder else set()
+    matching = []
+    uncertain = False
+    for term in request["live"]:
+        cli_id = gemini_session_in_terminal(term, home)
+        if cli_id == request["cliId"]:
+            matching.append(term["address"])
+        elif not cli_id:
+            terminal_folder = local_path(term.get("folder"))
+            if not terminal_folder or not roots or is_in_project(terminal_folder, roots):
+                uncertain = True
+    focused = request.get("focused")
+    return {"terminal": focused if focused in matching else next(iter(matching), None),
+            "uncertain": uncertain}
+
+
+def running_sessions(terminals, rows, claude_config, focused, gemini_home):
     logs = {row["_log"]: row["id"] for row in rows if row["_log"] is not None}
     available = {row["id"] for row in rows}
     lsof = shutil.which("lsof") or "/usr/sbin/lsof"
@@ -338,17 +428,15 @@ def running_sessions(terminals, rows, claude_config, focused):
             if key in available:
                 return key, address
 
-        argv = term.get("argv") or []
-        for index, arg in enumerate(argv):
-            marker = "resume" if provider == "codex" else "--resume"
-            candidate = argv[index + 1] if arg in (marker, "-r") and index + 1 < len(argv) else None
-            if isinstance(arg, str) and arg.startswith("--resume="):
-                candidate = arg.partition("=")[2]
-            key = identity(candidate)
-            if key in available:
-                return key, address
+        if provider == "gemini":
+            key = identity(gemini_session_in_terminal(term, gemini_home))
+            return (key, address) if key in available else None
 
-        if isinstance(pid, int) and provider in ("codex", "gemini"):
+        key = identity(resume_argument(provider, term.get("argv")))
+        if key in available:
+            return key, address
+
+        if isinstance(pid, int) and provider == "codex":
             try:
                 opened = subprocess.run(
                     [lsof, "-a", "-p", str(pid), "-Fn"], capture_output=True, text=True, timeout=1.25
@@ -412,18 +500,27 @@ def load_sessions(request, home):
         return []
     claude = Path(os.environ.get("CLAUDE_CONFIG_DIR") or home / ".claude").expanduser()
     codex = Path(os.environ.get("CODEX_HOME") or home / ".codex").expanduser()
-    gemini = Path(os.environ.get("GEMINI_CLI_HOME") or home).expanduser() / ".gemini"
+    gemini_home = gemini_home_folder(home)
     desktop = home / "Library/Application Support/Claude/claude-code-sessions"
     rows = {}
-    providers = (claude_rows(claude, desktop, roots), codex_rows(codex, roots), gemini_rows(gemini, roots))
+    providers = (
+        claude_rows(claude, desktop, roots),
+        codex_rows(codex, roots),
+        gemini_rows(gemini_home / ".gemini", roots),
+        gemini_rows(gemini_home / ".cache/.gemini", roots, sandbox="sandbox-exec"),
+    )
     for source in providers:
-        for row in source:
-            if not row:
-                continue
-            old = rows.get(row["id"])
-            if old is None or (row["available"], row["updated"]) > (old["available"], old["updated"]):
-                rows[row["id"]] = row
-    live = running_sessions(request.get("live") or [], list(rows.values()), claude, request.get("focused"))
+        try:
+            for row in source:
+                if not row:
+                    continue
+                old = rows.get(row["id"])
+                if old is None or (row["available"], row["updated"]) > (old["available"], old["updated"]):
+                    rows[row["id"]] = row
+        except OSError:
+            # A disappearing or unreadable store must not hide other histories.
+            continue
+    live = running_sessions(request.get("live") or [], list(rows.values()), claude, request.get("focused"), gemini_home)
     for key, row in rows.items():
         row.pop("_log")
         row["terminal"] = live.get(key)
@@ -432,5 +529,16 @@ def load_sessions(request, home):
 
 
 if __name__ == "__main__":
-    result = load_sessions(json.loads(sys.argv[1]), Path.home())
-    print(json.dumps(result, ensure_ascii=False))
+    home = Path.home()
+    if sys.argv[1] == "--gemini-start":
+        if address := os.environ.get("HC_TERMINAL_ID"):
+            try:
+                payload = json.load(sys.stdin)
+                if isinstance(payload, dict):
+                    record_gemini_session(payload, gemini_home_folder(home), address, os.getppid())
+            except (OSError, ValueError):
+                pass
+    elif sys.argv[1] == "--gemini-live":
+        print(json.dumps(find_gemini_terminal(json.loads(sys.argv[2]), gemini_home_folder(home))))
+    else:
+        print(json.dumps(load_sessions(json.loads(sys.argv[1]), home), ensure_ascii=False))

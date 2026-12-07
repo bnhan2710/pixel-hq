@@ -56,6 +56,15 @@ class SessionHistoryTest(unittest.TestCase):
         self.save(path, {"type": "user", "sessionId": session_id, "cwd": str(folder)})
         return path
 
+    def codex_log(self, session_id, folder, *events):
+        path = self.codex / "sessions/2026/01/01" / f"rollout-{session_id}.jsonl"
+        self.save(path, {"type": "session_meta", "payload": {"id": session_id, "cwd": str(folder)}}, *events)
+        return path
+
+    def gemini_log(self, config, session_id):
+        self.save(config / "projects.json", {"projects": {str(self.project): "example-project"}})
+        self.save(config / "tmp/example-project/chats/session-test.jsonl", {"sessionId": session_id})
+
     def history(self, folder=None, focused=None, live=None):
         with patch.dict("os.environ", {
             "CLAUDE_CONFIG_DIR": str(self.claude),
@@ -110,6 +119,73 @@ class SessionHistoryTest(unittest.TestCase):
         self.assertEqual(child["cliId"], CHILD)
         self.assertFalse(child["available"])
         self.assertEqual(child["children"], [])
+
+    def test_claude_uses_the_newest_title_across_read_windows(self):
+        path = self.claude_log(PARENT, self.project)
+        self.save(
+            path,
+            {"type": "user", "cwd": str(self.project)},
+            {"type": "custom-title", "customTitle": "First title"},
+            {"type": "assistant", "content": "x" * (scanner.READ_BYTES * 3)},
+            {"type": "custom-title", "customTitle": "Latest title"},
+        )
+        parent, = self.history()
+        self.assertEqual(parent["title"], "Latest title")
+
+    def test_codex_reads_events_only_for_matching_sessions_without_an_index_title(self):
+        local = self.codex_log(CODEX, self.project,
+                               {"type": "event_msg", "payload": {"type": "user_message", "message": "Local task"}})
+        self.codex_log(OUTSIDE, self.other_project,
+                       {"type": "event_msg", "payload": {"message": "x" * (scanner.READ_BYTES * 2)}})
+        with patch.object(scanner, "json_lines", wraps=scanner.json_lines) as read_events:
+            row, = scanner.codex_rows(self.codex, {self.project})
+        read_events.assert_called_once_with(local)
+        self.assertEqual(row["title"], "Local task")
+
+        self.save(self.codex / "session_index.jsonl", {"id": CODEX, "thread_name": "Saved Codex title"})
+        with patch.object(scanner, "json_lines") as read_events:
+            row, = scanner.codex_rows(self.codex, {self.project})
+        read_events.assert_not_called()
+        self.assertEqual(row["title"], "Saved Codex title")
+
+    def test_unreadable_gemini_store_keeps_other_providers_and_seatbelt_history(self):
+        self.claude_log(PARENT, self.project)
+        self.codex_log(CODEX, self.project)
+        self.gemini_log(self.gemini, GEMINI)
+        self.gemini_log(self.home / ".cache/.gemini", LEGACY_GEMINI)
+        original_iterdir = Path.iterdir
+
+        def iterdir(path):
+            if path == self.gemini / "tmp":
+                raise PermissionError(path)
+            return original_iterdir(path)
+
+        with patch.object(Path, "iterdir", iterdir):
+            rows = self.history()
+        by_id = {row["cliId"]: row for row in rows}
+        self.assertEqual(set(by_id), {PARENT, CODEX, LEGACY_GEMINI})
+        self.assertEqual(by_id[LEGACY_GEMINI]["geminiSandbox"], "sandbox-exec")
+
+    def test_idle_gemini_uses_session_start_even_without_resume_arguments(self):
+        self.gemini_log(self.gemini, GEMINI)
+        live = {"address": "t7", "provider": "gemini", "pid": 41, "argv": ["gemini"],
+                "folder": str(self.project)}
+        scanner.record_gemini_session(
+            {"hook_event_name": "SessionStart", "session_id": GEMINI}, self.home, "t7", 42
+        )
+        request = {"folder": str(self.project), "cliId": GEMINI, "live": [live]}
+        with patch.object(scanner.os, "getpgid", return_value=41), \
+                patch.object(scanner.subprocess, "run", wraps=scanner.subprocess.run) as command:
+            row = next(row for row in self.history(live=[live], focused="t7") if row["cliId"] == GEMINI)
+            found = scanner.find_gemini_terminal(request, self.home)
+        self.assertEqual(row["terminal"], "t7")
+        self.assertTrue(row["active"])
+        self.assertEqual(found, {"terminal": "t7", "uncertain": False})
+        self.assertFalse(any(Path(call.args[0][0]).name == "lsof" for call in command.call_args_list))
+
+        with patch.object(scanner.os, "getpgid", side_effect=ProcessLookupError):
+            found = scanner.find_gemini_terminal(request, self.home)
+        self.assertEqual(found, {"terminal": None, "uncertain": True})
 
     def test_cycles_and_missing_parents_keep_each_row_reachable(self):
         def row(name, parent, updated):

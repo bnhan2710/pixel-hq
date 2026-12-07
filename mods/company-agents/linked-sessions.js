@@ -1,11 +1,13 @@
 import { div } from "gpui-kit";
 import { h_flex, v_flex, InputState, Input } from "gpui-base";
-import { agents, appHome, checking, exec, focused, hc, home, notify, panes, run, spaces, terminals, window } from "herdr";
+import { agents, appHome, checking, exec, focused, hc, home, knownAgents, notify, panes, readTextFile, run, spaces, terminals, window, writeTextFile } from "herdr";
 
 const TITLE = "All sessions";
 const PROVIDERS = { all: "All", claude: "Claude", codex: "Codex", gemini: "Gemini" };
 const ROW = 26;
 const MAX_ROWS = 6;
+const GEMINI_HOOK = "pixel-hq-session-start";
+const scannerPath = () => appHome() + "/mods/company-agents/session-history.py";
 
 function providerOf(agent) {
   const kinds = [agent.app, agent.program?.key];
@@ -30,17 +32,20 @@ function sessionContext() {
   const folders = [...new Set(locations.filter(Boolean).map((folder) => folder.split("/.claude/worktrees/")[0]))];
   if (!folders.length) return null;
 
-  const candidates = agents().flatMap((agent) => {
-    if (agent.address.includes("/")) return [];
+  const candidates = new Map();
+  for (const agent of [...agents(), ...terminals().filter((terminal) => terminal.state === "live")]) {
+    if (!agent.address || agent.address.includes("/")) continue;
     const provider = providerOf(agent);
-    return provider ? [{ address: agent.address, provider }] : [];
-  });
+    if (provider && !candidates.has(agent.address)) {
+      candidates.set(agent.address, { address: agent.address, provider });
+    }
+  }
   return {
     space: space.id,
     scope: JSON.stringify([space.id, ...folders]),
     folders,
     focused: focus?.shown ?? focus?.terminal ?? null,
-    candidates,
+    candidates: [...candidates.values()],
   };
 }
 
@@ -54,6 +59,7 @@ async function liveDetails(candidate) {
       ...candidate,
       pid: terminal.foreground?.pid ?? terminal.pid,
       argv: terminal.foreground?.argv ?? terminal.argv,
+      folder: terminal.foreground?.cwd ?? terminal.cwd,
     };
   } catch {
     return null;
@@ -70,6 +76,50 @@ function matchingTree(rows, query) {
     const children = matchingTree(row.children, query);
     return children.length ? [{ ...row, children }] : [];
   });
+}
+
+function isLive(address) {
+  return terminals().some((terminal) => terminal.address === address && terminal.state === "live");
+}
+
+async function findLiveGemini(row, request) {
+  const candidates = request.candidates.filter(({ provider }) => provider === "gemini");
+  if (!candidates.length) return {};
+  const details = await Promise.all(candidates.map(liveDetails));
+  const live = details.filter(Boolean);
+  // Keep an unreadable terminal in the check if it is still running.
+  for (const [index, candidate] of candidates.entries()) {
+    if (!details[index] && isLive(candidate.address)) live.push(candidate);
+  }
+  const args = { cliId: row.cliId, folder: row.folder, focused: request.focused, live };
+  const result = await exec("python3", ["-B", scannerPath(), "--gemini-live", JSON.stringify(args)], { timeout: 2500 });
+  if (result.code !== 0) throw new Error("Could not check open Gemini sessions");
+  return JSON.parse(result.stdout);
+}
+
+export async function setupGeminiSessionHook() {
+  try {
+    const result = await exec("printenv", ["GEMINI_CLI_HOME"], { timeout: 2000 });
+    const customHome = result.code === 0 ? result.stdout.replace(/\r?\n$/, "") : "";
+    const settingsHome = (customHome || home()).replace(/^~(?=\/|$)/, () => home());
+    if (!settingsHome.startsWith("/")) return;
+    const path = settingsHome + "/.gemini/settings.json";
+    const raw = await readTextFile(path);
+    const config = JSON.parse(raw);
+    if (!config || typeof config !== "object" || Array.isArray(config) || config.hooksConfig?.enabled === false) return;
+    const hooks = config.hooks ?? {};
+    const start = hooks.SessionStart ?? [];
+    if (typeof hooks !== "object" || Array.isArray(hooks) || !Array.isArray(start)) return;
+    if (start.some((group) => Array.isArray(group?.hooks) && group.hooks.some((hook) => hook?.name === GEMINI_HOOK))) return;
+
+    const script = "'" + scannerPath().replace(/'/g, "'\\''") + "'";
+    const command = 'if [ -n "$HC_TERMINAL_ID" ] && [ -r ' + script + ' ]; then exec python3 -I -B ' + script + ' --gemini-start; fi';
+    const hook = { name: GEMINI_HOOK, type: "command", command, timeout: 2000 };
+    config.hooks = { ...hooks, SessionStart: [...start, { hooks: [hook] }] };
+    await writeTextFile(path, JSON.stringify(config, null, 2) + "\n", raw);
+  } catch {
+    // Leave missing, concurrently changed or non-JSON user settings alone.
+  }
 }
 
 export class SessionHistory {
@@ -95,57 +145,77 @@ export class SessionHistory {
 
     cx.spawn(async (cx) => {
       const currentKey = () => JSON.stringify(sessionContext());
+      let changed = false;
       try {
         const live = (await Promise.all(request.candidates.map(liveDetails))).filter(Boolean);
-        const script = appHome() + "/mods/company-agents/session-history.py";
         const args = { folders: request.folders, focused: request.focused, live };
-        const result = await exec("python3", ["-B", script, JSON.stringify(args)], { timeout: 7500 });
+        const result = await exec("python3", ["-B", scannerPath(), JSON.stringify(args)], { timeout: 7500 });
         if (result.code !== 0) throw new Error("Could not load saved sessions");
         const rows = JSON.parse(result.stdout);
         if (currentKey() !== key) return;
 
         const snapshot = JSON.stringify(rows);
-        let changed = this.result?.scope !== request.scope || this.result?.snapshot !== snapshot;
+        changed = this.result?.scope !== request.scope || this.result?.snapshot !== snapshot;
         this.result = { scope: request.scope, snapshot, rows };
         const active = new Set(rows.flatMap(liveKeys));
+        for (const id of active) if (this.opening.delete(id)) changed = true;
+      } catch {
+        // Keep the last successful snapshot. render() checks its project scope.
+      } finally {
+        this.pending = false;
         for (const [id, started] of this.opening) {
-          if (active.has(id) || Date.now() - started > 18000) {
+          if (Date.now() - started > 18000) {
             this.opening.delete(id);
             changed = true;
           }
         }
-        if (changed) cx.notify();
-      } catch {
-        // Python and local provider histories are optional.
-        if (this.result && currentKey() === key) {
-          this.result = null;
-          cx.notify();
-        }
-      } finally {
-        this.pending = false;
-        if (currentKey() !== key) cx.notify();
+        if (changed || currentKey() !== key) cx.notify();
       }
     });
   }
 
-  open(row, cx) {
+  async open(row, cx) {
     const request = sessionContext();
     if (!request || this.opening.has(row.id)) return;
-    if (row.terminal && terminals().some((terminal) => terminal.address === row.terminal && terminal.state === "live")) {
+    if (row.provider !== "gemini" && row.terminal && isLive(row.terminal)) {
       run("agent.focus", { terminal: row.terminal });
       return;
     }
-    if (!row.available || !row.cliId) return;
+    if ((!row.available && !row.terminal) || !row.cliId) return;
 
-    const argv = [row.provider, row.provider === "codex" ? "resume" : "--resume", row.cliId];
-    this.opening.set(row.id, Date.now());
+    const started = Date.now();
+    this.opening.set(row.id, started);
     cx.notify();
+    let launched = false;
     try {
+      let argv = [row.provider, "--resume", row.cliId];
+      if (row.provider === "codex") {
+        const launcher = (await knownAgents()).find((agent) => agent.key === "codex")?.run;
+        if (!launcher?.length) throw new Error("Herdr's Codex launcher is unavailable");
+        argv = [...launcher, "resume", row.cliId];
+      } else if (row.provider === "gemini") {
+        const live = await findLiveGemini(row, request);
+        if (sessionContext()?.scope !== request.scope) return;
+        if (live.terminal && isLive(live.terminal)) {
+          run("agent.focus", { terminal: live.terminal });
+          return;
+        }
+        if (live.uncertain) {
+          notify({ title: TITLE, body: "A Gemini terminal in this project has no session ID. Restart it after enabling the Pixel HQ SessionStart hook." });
+          return;
+        }
+        if (row.geminiSandbox === "sandbox-exec") argv = ["env", "GEMINI_SANDBOX=sandbox-exec", ...argv];
+      }
+      if (!row.available || this.opening.get(row.id) !== started || sessionContext()?.scope !== request.scope) return;
       run("tab.new", { space: request.space, name: row.title, folder: row.folder, argv });
+      launched = true;
     } catch {
-      this.opening.delete(row.id);
       notify({ title: TITLE, body: "Could not open this session.", level: "error" });
-      cx.notify();
+    } finally {
+      if (!launched && this.opening.get(row.id) === started) {
+        this.opening.delete(row.id);
+        cx.notify();
+      }
     }
   }
 

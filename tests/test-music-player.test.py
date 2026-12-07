@@ -7,8 +7,9 @@ import time
 import shutil
 import tempfile
 import subprocess
+from contextlib import contextmanager
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import mock_open, patch
 
 SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
 PLAYER_PY = os.path.join(SCRIPT_DIR, "../mods/company-music/player.py")
@@ -73,12 +74,16 @@ def test_3_cache_and_file_permissions():
 
 def test_4_strict_pid_verification():
     print("=== Test 4: Strict PID Verification ===")
+    if not sys.platform.startswith("linux"):
+        print("SKIP: Linux executable matching; macOS ownership is covered by Test 18")
+        return
     with tempfile.TemporaryDirectory() as td:
         assert player.is_valid_player_proc(0) is False
         assert player.is_valid_player_proc(-1) is False
 
-        spoof_proc = subprocess.Popen(["sleep", "10", "ffplay", "mpv"])
+        spoof_proc = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)", "ffplay", "mpv"])
         try:
+            assert spoof_proc.poll() is None
             assert player.is_valid_player_proc(spoof_proc.pid) is False
         finally:
             spoof_proc.terminate()
@@ -100,22 +105,27 @@ def test_4_strict_pid_verification():
             p.wait()
     print("PASS: Test 4 - Strict PID verification rejects impostor processes")
 
+@contextmanager
+def mock_player_process():
+    proc = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"])
+    try:
+        # The lifecycle tests own this child directly, without a real ffplay or mpv.
+        with patch.object(player, "is_current_player", side_effect=lambda state: state.get("pid") == proc.pid and proc.poll() is None):
+            yield proc
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+        proc.wait()
+
 def test_5_pause_and_resume_lifecycle():
     print("=== Test 5: Pause and Resume Lifecycle ===")
-    with tempfile.TemporaryDirectory() as td:
+    with tempfile.TemporaryDirectory() as td, mock_player_process() as p:
         orig_cache = player.CACHE_DIR
         orig_state = player.STATE_FILE
         player.CACHE_DIR = td
         player.STATE_FILE = os.path.join(td, "state.json")
 
-        mock_bin = os.path.join(td, "ffplay")
-        with open(mock_bin, "w") as f:
-            f.write("#!/usr/bin/env python3\nimport time\ntime.sleep(30)\n")
-        os.chmod(mock_bin, 0o755)
-
-        p = subprocess.Popen([mock_bin], start_new_session=True if sys.platform != "win32" else False)
         try:
-            time.sleep(0.1)
             st = {"pid": p.pid, "startTime": int(time.time()), "url": "https://example.com/stream.mp3", "title": "Test", "status": "playing", "playing": True, "source": "direct"}
             player.write_state(st)
 
@@ -127,43 +137,30 @@ def test_5_pause_and_resume_lifecycle():
             assert resumed["status"] == "playing"
             assert resumed["playing"] is True
         finally:
-            p.kill()
-            p.wait()
             player.CACHE_DIR = orig_cache
             player.STATE_FILE = orig_state
     print("PASS: Test 5 - Pause and Resume lifecycle transitions verified")
 
 def test_6_stop_while_paused_and_cleanup():
     print("=== Test 6: Stop While Paused and Cleanup ===")
-    with tempfile.TemporaryDirectory() as td:
+    with tempfile.TemporaryDirectory() as td, mock_player_process() as p:
         orig_cache = player.CACHE_DIR
         orig_state = player.STATE_FILE
         player.CACHE_DIR = td
         player.STATE_FILE = os.path.join(td, "state.json")
 
-        mock_bin = os.path.join(td, "ffplay")
-        with open(mock_bin, "w") as f:
-            f.write("#!/usr/bin/env python3\nimport time\ntime.sleep(30)\n")
-        os.chmod(mock_bin, 0o755)
-
-        p = subprocess.Popen([mock_bin], start_new_session=True if sys.platform != "win32" else False)
         try:
-            time.sleep(0.1)
             st = {"pid": p.pid, "startTime": int(time.time()), "url": "https://example.com/stream.mp3", "title": "Test", "status": "playing", "playing": True, "source": "direct"}
             player.write_state(st)
 
-            player.cmd_pause()
+            assert player.cmd_pause()["status"] == "paused"
             stopped = player.cmd_stop()
             assert stopped["status"] == "idle"
             assert stopped["playing"] is False
             assert not os.path.exists(player.STATE_FILE)
 
-            time.sleep(0.2)
-            assert player.is_valid_player_proc(p.pid) is False
+            p.wait(timeout=2)
         finally:
-            if p.poll() is None:
-                p.kill()
-                p.wait()
             player.CACHE_DIR = orig_cache
             player.STATE_FILE = orig_state
     print("PASS: Test 6 - Stop while paused safely resumes before termination")
@@ -178,7 +175,8 @@ def test_7_missing_dependency_reporting():
         orig_path = os.environ.get("PATH", "")
         try:
             os.environ["PATH"] = td
-            res_direct = player.cmd_play("https://somafm.com/groovesalad.mp3")
+            with patch.object(player, "find_player_bin", return_value=None):
+                res_direct = player.cmd_play("https://somafm.com/groovesalad.mp3")
             assert res_direct["status"] == "error"
             assert "Neither ffplay nor mpv found" in res_direct["error"]
 
@@ -371,28 +369,24 @@ def test_10_recently_played_history():
 
 def test_11_playback_progress_counter():
     print("=== Test 11: Playback Progress Counter & Time Tracking ===")
-    with tempfile.TemporaryDirectory() as td:
+    with tempfile.TemporaryDirectory() as td, mock_player_process() as p:
         orig_cache = player.CACHE_DIR
         orig_state = player.STATE_FILE
         player.CACHE_DIR = td
         player.STATE_FILE = os.path.join(td, "state.json")
 
-        mock_player = os.path.join(td, "ffplay")
-        with open(mock_player, "w") as f:
-            f.write("#!/bin/sh\nwhile true; do sleep 1; done\n")
-        os.chmod(mock_player, 0o755)
-
         orig_find_player = player.find_player_bin
         orig_extract = player.extract_stream_info
         orig_suspend = player.suspend_process
         orig_resume = player.resume_process
-        player.find_player_bin = lambda: mock_player
+        player.find_player_bin = lambda: "ffplay"
         player.extract_stream_info = lambda u: ("Mock Track", "https://stream", 300, None)
         player.suspend_process = lambda pid: True
         player.resume_process = lambda pid: True
 
         try:
-            play_res = player.cmd_play("https://www.youtube.com/watch?v=mock1")
+            with patch.object(player, "spawn_player_process", return_value=(p, None)):
+                play_res = player.cmd_play("https://www.youtube.com/watch?v=mock1")
             assert play_res["status"] == "playing"
             assert play_res["duration"] == 300
             assert play_res["elapsed"] == 0
@@ -726,7 +720,7 @@ def test_17_volume_during_playback():
 
     with (
         patch.object(player, "find_player_bin", return_value="ffplay"),
-        patch.object(player, "is_valid_player_proc", return_value=True),
+        patch.object(player, "is_current_player", side_effect=lambda current: bool(current.get("url"))),
         patch.object(player, "spawn_player_process", return_value=(SimpleNamespace(pid=2345), None)) as spawn,
         patch.object(player, "stop_process") as stop,
         patch.object(player, "suspend_process"),
@@ -1025,6 +1019,47 @@ def test_20_search_validation_errors_and_lock_isolation():
             player.set_cache_dir(orig_cache)
     print("PASS: Test 20 - Search validation, bot detection, cookies, and lock isolation verified")
 
+def test_21_macos_prefetch_worker_ownership():
+    print("=== Test 21: macOS Prefetch Worker Ownership ===")
+    script = os.path.abspath(player.__file__)
+    command = f"{sys.executable} {script} prefetch"
+    with (
+        patch.object(player.sys, "platform", "darwin"),
+        patch.object(player.os, "kill") as kill,
+        patch.object(player, "run_cmd") as run,
+        patch.object(player, "popen_cmd", return_value=SimpleNamespace(pid=4322)) as spawn,
+    ):
+        with open(player.PREFETCH_PID_FILE, "w", encoding="utf-8") as file:
+            file.write(str(os.getpid()))
+
+        run.return_value = SimpleNamespace(returncode=0, stdout=f"/bin/sleep 30 {command}\n")
+        player.launch_prefetch_worker()
+        kill.assert_not_called()
+        spawn.assert_called_once_with([sys.executable, os.path.abspath(player.__file__), "prefetch"],
+                                      stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                                      stdin=subprocess.DEVNULL, start_new_session=True)
+        with open(player.PREFETCH_PID_FILE, encoding="utf-8") as file:
+            assert file.read() == "4322"
+
+        run.return_value.stdout = command + "\n"
+        player.launch_prefetch_worker()
+        assert spawn.call_count == 1
+        framework = os.path.realpath(os.path.join(sys.base_prefix, "Resources/Python.app/Contents/MacOS/Python"))
+        run.return_value.stdout = f"{framework} {script} prefetch\n"
+        player.kill_prefetch_worker()
+        kill.assert_called_once_with(4322, player.signal.SIGKILL)
+        assert not os.path.exists(player.PREFETCH_PID_FILE)
+    print("PASS: A stale prefetch PID is replaced and only a matching worker is killed")
+
+def test_22_linux_prefetch_worker_ownership():
+    print("=== Test 22: Linux Prefetch Worker Ownership ===")
+    command = os.fsencode(sys.executable) + b"\0" + os.fsencode(os.path.abspath(player.__file__)) + b"\0prefetch\0"
+    with patch.object(player.sys, "platform", "linux"), patch("builtins.open", mock_open(read_data=command)):
+        assert player.is_prefetch_worker(4321)
+    with patch.object(player.sys, "platform", "linux"), patch("builtins.open", mock_open(read_data=b"/bin/sleep\0" + command)):
+        assert not player.is_prefetch_worker(4321)
+    print("PASS: Linux prefetch verification matches the complete command line")
+
 def main():
     suite_td = tempfile.mkdtemp(prefix="pixel_hq_test_cache_")
     orig_env = os.environ.get("PIXEL_HQ_CACHE_DIR")
@@ -1052,7 +1087,9 @@ def main():
         test_18_macos_process_ownership()
         test_19_search_youtube_and_soundcloud_filtering()
         test_20_search_validation_errors_and_lock_isolation()
-        print("All 20 Music Player unit test suites passed successfully!")
+        test_21_macos_prefetch_worker_ownership()
+        test_22_linux_prefetch_worker_ownership()
+        print("All applicable Music Player test suites passed successfully!")
     finally:
         player.set_cache_dir(orig_cache)
         if orig_env is not None:

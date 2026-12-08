@@ -5,6 +5,10 @@ const path = require("node:path");
 const versionFile = "mods/company-agents/version.json";
 const modFile = "mods/company-agents/updater.js";
 const mainFile = "mods/company-agents/main.js";
+const linkedFiles = [
+  "mods/company-agents/session-history.py",
+  "mods/company-agents/linked-sessions.js",
+];
 const commitRef = "a".repeat(40);
 const releases = [
   { tag_name: "v1.8.6", body: "Update the preview." },
@@ -55,6 +59,7 @@ async function updateHarness(source, options = {}, state = new Map(), files = ne
       if (options.hang && url.includes("raw.githubusercontent.com")) return new Promise(() => {});
       if (!options.missingFile && url.endsWith(`/${commitRef}/${mainFile}`)) return response("updated main");
       if (url.endsWith(`/${commitRef}/${modFile}`)) return response("updated updater");
+      if (options.linked && linkedFiles.some(file => url.endsWith(`/${commitRef}/${file}`))) return response("linked sessions");
       return { ok: false, status: 404 };
     },
   };
@@ -114,9 +119,13 @@ async function testUpdateBehavior(source) {
   assert.equal(await untagged.mod.checkPixelHqUpdate(false), null);
   assert.ok(untagged.requests.every(url => url.includes("/releases?")));
 
-  const fallback = await updateHarness(source, { fallback: true });
+  const fallback = await updateHarness(source, { fallback: true, linked: true });
   await fallback.mod.executePixelHqUpdate(fallback.cx);
   assert.equal(fallback.state.get("pixel-hq.updated").version, latestNotes.version);
+  for (const file of linkedFiles) {
+    assert.equal(fallback.files.get(`/app/${file}`), "linked sessions");
+    assert.ok(fallback.writes.indexOf(`/app/${file}`) < fallback.writes.indexOf(`/app/${mainFile}`));
+  }
 
   for (const options of [{ missingTag: true }, { missingFile: true }, { writeError: true }]) {
     const failure = await updateHarness(source, options);

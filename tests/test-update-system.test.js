@@ -61,7 +61,10 @@ async function updateHarness(source, options = {}, state = new Map(), files = ne
       if (!options.missingFile && url.endsWith(`/${commitRef}/${mainFile}`)) return response("updated main");
       if (url.endsWith(`/${commitRef}/${modFile}`)) return response("updated updater");
       if (options.linked && linkedFiles.some(file => url.endsWith(`/${commitRef}/${file}`))) return response("linked sessions");
-      if (options.music && musicFiles.some(file => url.endsWith(`/${commitRef}/${file}`))) return response("music file");
+      if (options.music && musicFiles.some(file => url.endsWith(`/${commitRef}/${file}`))) {
+        if (options.missingPlayer && url.endsWith(`/${commitRef}/${musicFiles[1]}`)) return { ok: false, status: 404 };
+        return response("music file");
+      }
       return { ok: false, status: 404 };
     },
   };
@@ -99,6 +102,11 @@ async function testUpdateBehavior(source) {
   assert.deepEqual(windows.writes.slice(0, 3), [musicFiles[1], musicFiles[0], musicFiles[2]]
     .map((file) => `${windowsHome}\\${file.replaceAll("/", "\\")}`));
   assert.equal(windows.state.get("pixel-hq.updated").version, latestNotes.version);
+
+  const incomplete = await updateHarness(source, { music: true, fallback: true, missingPlayer: true });
+  await incomplete.mod.executePixelHqUpdate(incomplete.cx);
+  assert.deepEqual(incomplete.writes, []);
+  assert.match(incomplete.notifications.at(-1).body, /missing MusicBox’s player\.py/);
 
   const installed = { version: "1.8.5", notes: "Reset the office immediately." };
   const upgrade = await updateHarness(source, {}, new Map(), new Map([[`/app/${versionFile}`, JSON.stringify(installed)]]));

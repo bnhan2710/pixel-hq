@@ -1,4 +1,5 @@
 import assert from "node:assert";
+import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { runInNewContext } from "node:vm";
 
@@ -505,6 +506,9 @@ async function testWindowsSetupRecovery() {
   const userHome = "C:/Users/Test's App";
   const appPath = String.raw`\\?\C:\Users\Test's App\herdr`;
   const musicPath = `${appPath}\\mods\\company-music`;
+  const playerSource = readFileSync(new URL("../mods/company-music/player.py", import.meta.url));
+  const blob = createHash("sha1").update(`blob ${playerSource.length}\0`).update(playerSource).digest("hex");
+  const recoveredPath = `${appPath}\\pixel-hq\\musicbox\\${blob}\\player.py`;
   const python = `${userHome}/AppData/Local/Programs/Python/Python313/python.exe`;
   const track = "https://stream.example.com/live.mp3";
   let installed = false;
@@ -514,6 +518,10 @@ async function testWindowsSetupRecovery() {
   let playWorks = false;
   let terminalCommand;
   let registryLookup;
+  let playerMissing = false;
+  let recoveredPlayer = null;
+  let downloadFails = false;
+  let downloadCount = 0;
   const installedPackages = [];
   const context = {
     View: class {},
@@ -529,8 +537,22 @@ async function testWindowsSetupRecovery() {
     setShared: (key, value) => values.set(key, value),
     settings: () => ({ wsl: "Ubuntu" }),
     readTextFile: async (path) => {
+      if (path === recoveredPath) return recoveredPlayer;
+      if (path === `${musicPath}\\player.py`) return playerMissing ? null : playerSource.toString();
       assert.equal(path, `${musicPath}\\find-python.ps1`);
       return readFileSync(new URL("../mods/company-music/find-python.ps1", import.meta.url), "utf8");
+    },
+    writeTextFile: async (path, text, expected) => {
+      assert.equal(path, recoveredPath);
+      assert.equal(expected, recoveredPlayer);
+      recoveredPlayer = text;
+    },
+    fetch: async (url, options) => {
+      assert.equal(url, `https://api.github.com/repos/bnhan2710/pixel-hq/git/blobs/${blob}`);
+      assert.equal(options.headers.Accept, "application/vnd.github.raw+json");
+      downloadCount += 1;
+      if (downloadFails) return { ok: false, status: 503 };
+      return { ok: true, text: async () => playerSource.toString() };
     },
     exec: async (bin, args, options) => {
       assert.strictEqual(options.on, null);
@@ -556,10 +578,16 @@ async function testWindowsSetupRecovery() {
         if (packages.includes("Gyan.FFmpeg")) hasPlayer = true;
         return { code: 0 };
       }
-      if (bin === "python" && args[0] === "-c") return { code: 0, stdout: "" };
+      if (bin === "python" && args[0] === "-c") {
+        assert.match(args[1], /sys\.platform == 'win32'/);
+        return { code: 0, stdout: "" };
+      }
       if (bin !== python || !installed) throw new Error("Executable missing from inherited PATH");
       if (args[0] === "-c") return { code: 0, stdout: "PIXEL_HQ_PYTHON" };
-      assert.equal(args[0], `${musicPath}\\player.py`);
+      assert.ok(args[0] === `${musicPath}\\player.py` || args[0] === recoveredPath);
+      if (playerMissing && args[0] !== recoveredPath) {
+        return { code: 2, stdout: "", stderr: "python.exe: can't open file 'C:/Private/player.py': [Errno 2] No such file or directory" };
+      }
       if (args[1] === "check" && checkFailure) {
         if (checkFailure instanceof Error) throw checkFailure;
         return checkFailure;
@@ -672,19 +700,36 @@ async function testWindowsSetupRecovery() {
   assert.equal(music.depStatus.has_player, true);
   extractorCheckFailed = false;
 
-  checkFailure = { code: 2, stdout: "", stderr: "python.exe: can't open file 'C:/Private/player.py': [Errno 2] No such file or directory" };
+  playerMissing = true;
   await music.checkDeps(cx);
   assert.equal(music.depStatus.has_python, true);
   assert.equal(music.depStatus.has_player, null);
-  assert.equal(findButton(music.render(), "⚡ Auto-Install (winget)"), undefined);
   click("🔄 Re-check");
   await cx.task;
   assert.match(music.installMsg, /MusicBox’s player\.py is missing/);
+  assert.equal(downloadCount, 0);
   assert.equal(installedPackages.length, 4);
+  downloadFails = true;
+  click("⚡ Auto-Install (winget)");
+  await cx.task;
+  assert.match(music.installMsg, /Could not restore MusicBox’s player\.py/);
+  assert.equal(recoveredPlayer, null);
+  assert.equal(installedPackages.length, 4);
+  downloadFails = false;
+  hasPlayer = false;
+  click("⚡ Auto-Install (winget)");
+  await cx.task;
+  assert.equal(downloadCount, 2);
+  assert.equal(recoveredPlayer, playerSource.toString());
+  assert.equal(music.depStatus.has_player, true);
+  assert.deepEqual(installedPackages.at(-1), ["Gyan.FFmpeg", "yt-dlp.yt-dlp"]);
+  assert.equal((await runPlayer(["status"])).playing, true);
+  playerMissing = false;
+  await music.checkDeps(cx, true);
   for (const [result, expected] of [
     [{ code: 2, stdout: "", stderr: "python.exe: can't open file 'C:/Private/player.py': [Errno 13] Permission denied" }, /does not have permission/],
     [{ code: 2, stdout: "", stderr: "python.exe: can't open file 'C:/Private/player.py': [Errno 22] Invalid argument" }, /Check the Herdr app home path/],
-    [new Error("python took longer than 10 s and was stopped"), /timed out after 10 seconds/],
+    [new Error("python took longer than 16 s and was stopped"), /timed out after 16 seconds/],
     [{ code: 1, stdout: "", stderr: "Traceback...\nPermissionError: C:/Private/player.py" }, /PermissionError, exit code 1/],
     [{ code: 0, stdout: "unrecognized output" }, /Python is available, but MusicBox could not check/],
   ]) {
@@ -704,7 +749,25 @@ async function testWindowsSetupRecovery() {
   await music.play(track, null, cx);
   assert.equal(music.depStatus.has_python, false);
   assert.equal(music.showGuide, true);
+  playerMissing = true;
+  recoveredPlayer = null;
+  hasPlayer = false;
+  click("⚡ Auto-Install (winget)");
+  await cx.task;
+  assert.deepEqual(installedPackages.slice(-2), [["Python.Python.3.13"], ["Gyan.FFmpeg", "yt-dlp.yt-dlp"]]);
+  assert.equal(downloadCount, 3);
+  assert.equal(recoveredPlayer, playerSource.toString());
+  assert.equal(music.depStatus.has_player, true);
+  recoveredPlayer = "import sys\n";
+  await music.checkDeps(cx);
+  const packageCalls = installedPackages.length;
+  click("⚡ Auto-Install (winget)");
+  await cx.task;
+  assert.equal(downloadCount, 4);
+  assert.equal(installedPackages.length, packageCalls);
+  assert.match(music.installSuccess, /MusicBox was restored/);
   console.log("PASS: Windows setup shows immediate click feedback, announces results and errors, and uses Windows Python with a WSL terminal");
+  console.log("PASS: Auto-Install recovers missing MusicBox files and retries failed downloads without reinstalling working dependencies");
 }
 
 async function testMusicBoxSearchFlow() {

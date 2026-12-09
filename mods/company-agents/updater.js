@@ -3,6 +3,8 @@ import { appHome, readTextFile, writeTextFile, shared, setShared, notify } from 
 const REPO_API = "https://api.github.com/repos/bnhan2710/pixel-hq";
 const REPO_RAW = "https://raw.githubusercontent.com/bnhan2710/pixel-hq";
 const LEGACY_VERSION_FILE = "mods/company-agents/version.json";
+const MUSICBOX_ENTRY = "mods/company-music/main.js";
+const MUSICBOX_PLAYER = "mods/company-music/player.py";
 const LAST_LEGACY_VERSION = "1.8.6";
 const UPDATE_TIMEOUT = 120000;
 const PIXEL_HQ_FILES = [
@@ -236,6 +238,7 @@ async function prepareUpdate(ref, active) {
   const listed = files.includes("mods/company-agents/main.js");
   const paths = listed ? files : PIXEL_HQ_FILES;
   const changed = [];
+  const downloaded = new Set();
 
   for (let index = 0; index < paths.length; index += 8) {
     if (!active()) throw new Error("The update expired. Try again.");
@@ -245,18 +248,22 @@ async function prepareUpdate(ref, active) {
       if (res.status === 404 && !listed && path !== "mods/company-agents/main.js") return null;
       if (!res.ok) throw new Error(`HTTP ${res.status} while fetching ${path}`);
       const content = await res.text();
+      downloaded.add(path);
       const target = pathFromAppHome(path);
       const current = await readTextFile(target).catch(() => null);
       return current === content ? null : { path, target, content, current };
     }));
     changed.push(...results.filter(Boolean));
   }
+  if (downloaded.has(MUSICBOX_ENTRY) && !downloaded.has(MUSICBOX_PLAYER)) {
+    throw new Error("The Pixel HQ release is missing MusicBox’s player.py.");
+  }
 
   const order = ({ path }) => {
     if (path === "mods/company-agents/main.js") return 4;
     if (path.startsWith("mods/company-agents/")) return 3;
     if (path === "layouts/pixel-hq.json") return 2;
-    if (path === "mods/company-music/main.js" || path === "mods/company-status/main.js") return 1;
+    if (path === MUSICBOX_ENTRY || path === "mods/company-status/main.js") return 1;
     return 0;
   };
   changed.sort((a, b) => order(a) - order(b));

@@ -23,8 +23,10 @@ function runModule(code, context) {
 
 function musicRawSource() {
   const read = (name) => readFileSync(new URL(`../mods/company-music/${name}`, import.meta.url), "utf8");
-  const depsPath = new URL("../mods/company-music/deps.js", import.meta.url);
-  return `${existsSync(depsPath) ? read("deps.js") + "\n" : ""}${read("main.js")}`;
+  return ["deps.js", "ui.js", "guide.js", "search.js", "main.js"]
+    .filter((name) => existsSync(new URL(`../mods/company-music/${name}`, import.meta.url)))
+    .map((name) => read(name))
+    .join("\n");
 }
 
 function musicModuleSource(tail = "\nCompanyMusic") {
@@ -140,7 +142,7 @@ async function testExecHostDiffersFromWindowPlatform() {
   const windowsHome = "C:\\Users\\acer\\.config\\herdr-app";
   for (const mod of ["company-music", "company-status"]) {
     const source = mod === "company-music" ? musicRawSource() : readFileSync(new URL(`../mods/${mod}/main.js`, import.meta.url), "utf8");
-    const resolver = stripModuleSyntax(source.slice(source.indexOf("let detectedPythonBin"), source.indexOf("function formatTime")));
+    const resolver = stripModuleSyntax(source.slice(source.indexOf("let detectedPythonBin"), source.indexOf("function formatTime"))).replace(/export\s*$/, "");
     const runner = mod === "company-music" ? "(args) => execPlayer(bin, args, 5000)" : "(args) => runPlayer(args)";
     const build = (exec) => runModule(`${resolver}\n(async () => { const bin = await getPythonBin(); return { bin, run: ${runner} }; })`,
       { hostKernelOverride: true, appHome: () => windowsHome, window: () => ({ platform: "windows" }), exec, readTextFile: async () => null, fetch: async () => null });
@@ -199,7 +201,7 @@ async function testExecHostDiffersFromWindowPlatform() {
 async function testBinaryResolutionCaching() {
   for (const mod of ["company-music", "company-status"]) {
     const source = mod === "company-music" ? musicRawSource() : readFileSync(new URL(`../mods/${mod}/main.js`, import.meta.url), "utf8");
-    const resolver = stripModuleSyntax(source.slice(source.indexOf("let detectedPythonBin"), source.indexOf("function formatTime")));
+    const resolver = stripModuleSyntax(source.slice(source.indexOf("let detectedPythonBin"), source.indexOf("function formatTime"))).replace(/export\s*$/, "");
     for (const homebrew of ["/opt/homebrew/bin", "/usr/local/bin"]) {
       const available = new Set();
       const calls = [];

@@ -19,6 +19,9 @@ const WINDOWS_PACKAGES = {
   ffmpeg: ["Gyan.FFmpeg"],
   "yt-dlp": ["yt-dlp.yt-dlp"]
 };
+const PYTHON_INSTALLER_URL = "https://www.python.org/ftp/python/3.13.5/python-3.13.5-amd64.exe";
+const FFMPEG_ARCHIVE_URL = "https://www.gyan.dev/ffmpeg/builds/ffmpeg-release-essentials.zip";
+const YTDLP_EXE_URL = "https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp.exe";
 const PLAYER_START_ERROR = "Could not start audio player. Verify Python, ffplay or mpv is installed.";
 const CHECK_ERROR = "Python is available, but MusicBox could not check the audio engine. Try Re-check or manual setup.";
 const LINUX_INSTALL = String.raw`
@@ -84,14 +87,21 @@ function powerShellString(value) {
   return `'${value.replace(/'/g, "''")}'`;
 }
 
-function windowsInstallScript(logPath, packages) {
+async function probeWinget() {
+  const script = "if (Get-Command winget -CommandType Application -ErrorAction SilentlyContinue) { exit 0 } else { exit 1 }";
+  const result = await exec("powershell.exe", powerShellArgs(script), { on: null, timeout: 10000 }).catch(() => null);
+  return result?.code === 0;
+}
+
+function windowsInstallScript(logPath, toolsPath, packages, useWinget) {
   const commands = packages.map((name) => {
-    const target = WINDOWS_PACKAGES[name].map(powerShellString).join(", ");
-    return `  $code = Invoke-Installer 'winget' ($wingetArgs + @(${target}))\n  if ($code -ne 0) { $status = $code }`;
+    if (useWinget) {
+      const target = WINDOWS_PACKAGES[name].map(powerShellString).join(", ");
+      return `  $code = Invoke-Installer 'winget' ($wingetArgs + @(${target}))\n  if ($code -ne 0) { $status = $code }`;
+    }
+    return `  $code = Invoke-DirectDownload '${name}'\n  if ($code -ne 0) { $status = $code }`;
   }).join("\n");
-  return `
-$log = [System.IO.StreamWriter]::new(${powerShellString(logPath)}, $false, [System.Text.UTF8Encoding]::new($false))
-$log.AutoFlush = $true
+  const installer = useWinget ? `
 $wingetArgs = @('install', '--exact', '--accept-package-agreements', '--accept-source-agreements', '--disable-interactivity', '--id')
 function Invoke-Installer($command, [string[]]$arguments) {
   if (-not (Get-Command $command -CommandType Application -ErrorAction SilentlyContinue)) {
@@ -104,7 +114,62 @@ function Invoke-Installer($command, [string[]]$arguments) {
     if ($line) { $log.WriteLine($line) }
   }
   return $LASTEXITCODE
+}` : `
+[Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+$ProgressPreference = 'SilentlyContinue'
+$tools = ${powerShellString(toolsPath)}
+New-Item -ItemType Directory -Force -Path $tools | Out-Null
+function Invoke-Download($url, $target) {
+  $log.WriteLine('Downloading ' + $url + ' -> ' + $target)
+  try {
+    Invoke-WebRequest -Uri $url -OutFile $target -UseBasicParsing
+    return 0
+  } catch {
+    $log.WriteLine([string]$_)
+    return 1
+  }
 }
+function Invoke-DirectDownload($name) {
+  try {
+    if ($name -eq 'yt-dlp') {
+      $target = Join-Path $tools 'yt-dlp.exe'
+      $code = Invoke-Download ${powerShellString(YTDLP_EXE_URL)} $target
+      if ($code -ne 0) { return $code }
+      & $target --version | ForEach-Object { $log.WriteLine([string]$_) }
+      return $LASTEXITCODE
+    }
+    if ($name -eq 'ffmpeg') {
+      $zip = Join-Path $env:TEMP 'pixelhq-ffmpeg.zip'
+      $code = Invoke-Download ${powerShellString(FFMPEG_ARCHIVE_URL)} $zip
+      if ($code -ne 0) { return $code }
+      $dir = Join-Path $env:TEMP 'pixelhq-ffmpeg'
+      Expand-Archive -Force -Path $zip -DestinationPath $dir
+      $ffplay = Get-ChildItem -Path $dir -Recurse -Filter 'ffplay.exe' | Select-Object -First 1
+      $ffmpeg = Get-ChildItem -Path $dir -Recurse -Filter 'ffmpeg.exe' | Select-Object -First 1
+      if (-not $ffplay) { $log.WriteLine('ffplay.exe not found in the FFmpeg archive'); return 1 }
+      Copy-Item $ffplay.FullName (Join-Path $tools 'ffplay.exe') -Force
+      if ($ffmpeg) { Copy-Item $ffmpeg.FullName (Join-Path $tools 'ffmpeg.exe') -Force }
+      return 0
+    }
+    if ($name -eq 'python') {
+      $installer = Join-Path $env:TEMP 'pixelhq-python-installer.exe'
+      $code = Invoke-Download ${powerShellString(PYTHON_INSTALLER_URL)} $installer
+      if ($code -ne 0) { return $code }
+      $process = Start-Process -FilePath $installer -ArgumentList '/quiet', 'InstallAllUsers=0', 'PrependPath=1', 'Include_launcher=1', 'Include_test=0' -Wait -PassThru
+      $log.WriteLine('Python installer exit code: ' + $process.ExitCode)
+      return $process.ExitCode
+    }
+    $log.WriteLine('Unknown package: ' + $name)
+    return 1
+  } catch {
+    $log.WriteLine([string]$_)
+    return 1
+  }
+}`;
+  return `
+$log = [System.IO.StreamWriter]::new(${powerShellString(logPath)}, $false, [System.Text.UTF8Encoding]::new($false))
+$log.AutoFlush = $true
+${installer}
 $status = 0
 try {
 ${commands}
@@ -188,7 +253,7 @@ async function syncSettingsVisibility(disabled) {
 
 let detectedPythonBin = null;
 const PLAYER_FILE = "mods/company-music/player.py";
-const PLAYER_BLOB = "f9faf680459a16da73c8103a6cff3b3ea7c46b21";
+const PLAYER_BLOB = "6b81c19eb0bd40ebbf83374f8b4ebceacfa0ffca";
 const PLAYER_RECOVERY_FILE = `pixel-hq/musicbox/${PLAYER_BLOB}/player.py`;
 
 function pathFromAppHome(path, home = appHome()) {
@@ -537,12 +602,15 @@ export default class CompanyMusic extends View {
 
   async installDependencies(platform, packages, ytDlpOnly, cx) {
     if (this.installing) return;
+    const useWinget = platform === "windows" ? await probeWinget() : true;
     const startedAt = Date.now();
     const setup = {
       installing: true,
       platform,
       packages,
-      msg: `Installing ${packages.join(", ")} via ${INSTALLER_NAMES[platform]}...`,
+      msg: platform === "windows" && !useWinget
+        ? `WinGet was not found. Downloading ${packages.join(", ")} directly...`
+        : `Installing ${packages.join(", ")} via ${INSTALLER_NAMES[platform]}...`,
       startedAt,
       expiresAt: startedAt + INSTALL_TIMEOUT + 15000,
       logPath: pathFromAppHome(`.music-install-${startedAt}-${packages.join("-")}.log`, hostAppHomeSync()),
@@ -576,7 +644,7 @@ shift
   exit "$result"
 } > "$log" 2>&1`;
     const result = await (platform === "windows"
-      ? exec("powershell.exe", powerShellArgs(windowsInstallScript(setup.logPath, packages)), { on: null, timeout: INSTALL_TIMEOUT })
+      ? exec("powershell.exe", powerShellArgs(windowsInstallScript(setup.logPath, pathFromAppHome("tools"), packages, useWinget)), { on: null, timeout: INSTALL_TIMEOUT })
       : exec("/bin/sh", ["-c", script, "pixel-hq-install", setup.logPath, ...command], { timeout: INSTALL_TIMEOUT })).catch(() => null);
     await this.finishInstall(setup, result?.code ?? -1, cx);
   }
@@ -592,11 +660,13 @@ shift
     });
     let nextPackages = [];
     let repairPlayer = false;
+    let stageInstalled = false;
     try {
       const deps = await this.checkDeps(cx);
       if (shared(SETUP_KEY)?.logPath !== setup.logPath) return;
       const packages = setup.packages ?? (setup.ytDlpOnly ? ["yt-dlp"] : ["ffmpeg", "yt-dlp"]);
       const installed = deps && packages.every((name) => deps[DEPENDENCIES[name]] === true);
+      stageInstalled = Boolean(installed);
       if (setup.ytDlpOnly && deps?.has_ytdlp) {
         this.finishYtDlpInstall(cx);
       } else if (!installed) {
@@ -606,6 +676,7 @@ shift
             ? "The requested dependencies could not be verified. Click Re-check after manual setup."
             : "Automatic installation failed. Use the setup guide to install manually.";
         if (deps?.check_error) message = deps.check_error;
+        message += ` Setup log kept at ${setup.logPath}.`;
         this.installMsg = message;
         if (setup.ytDlpOnly) this.error = `Could not install yt-dlp. ${message}`;
         else this.showGuide = true;
@@ -619,7 +690,7 @@ shift
     } finally {
       if (shared(SETUP_KEY)?.logPath === setup.logPath) {
         setShared(SETUP_KEY, null);
-        this.removeInstallLog(setup);
+        if (stageInstalled) this.removeInstallLog(setup);
         cx.notify();
       }
     }
@@ -655,6 +726,7 @@ shift
     detectedPythonBin = null;
     const python = await getPythonBin();
     if (hostPlatform && this.guideTab === windowPlatform()) this.guideTab = hostPlatform;
+    const hasWinget = this.platform() === "windows" ? await probeWinget() : null;
     const result = python ? await execPlayer(python, ["check"], DEPENDENCY_CHECK_TIMEOUT).catch((error) => ({ error })) : null;
     const res = result?.code === 0 ? readPlayerResponse(result) : null;
     const isCapability = (value) => value === true || value === false || value === null;
@@ -664,7 +736,7 @@ shift
       const checkError = playerFileMissing
         ? "MusicBox’s player.py is missing. Click Auto-Install to restore it."
         : python ? describeCheckFailure(result) : null;
-      this.depStatus = { has_python: Boolean(python), has_player: null, has_ytdlp: null, check_error: checkError, player_file_missing: playerFileMissing };
+      this.depStatus = { has_python: Boolean(python), has_player: null, has_ytdlp: null, has_winget: hasWinget, check_error: checkError, player_file_missing: playerFileMissing };
       this.showGuide = true;
       if (checkError) this.installMsg = checkError;
       if (cx) cx.notify();
@@ -672,7 +744,7 @@ shift
     }
     const restoredPlayer = res.has_player && this.depStatus && this.depStatus.has_player !== true;
     const previousCheckError = this.depStatus?.check_error;
-    this.depStatus = { ...res, has_python: true };
+    this.depStatus = { ...res, has_python: true, has_winget: hasWinget };
     this.showGuide = keepGuide || !res.has_player;
     if (res.check_error) this.installMsg = res.check_error;
     else if (this.installMsg === previousCheckError || this.installMsg === CHECK_ERROR) this.installMsg = null;
@@ -739,6 +811,11 @@ shift
     let result;
 
     if (targetOs === "windows") {
+      if (!(await probeWinget())) {
+        this.installMsg = "WinGet was not found. Click Auto-Install to download the dependencies directly.";
+        if (cx) cx.notify();
+        return;
+      }
       const command = packages.map(wingetCommand).join("; ");
       const args = command ? `'-NoProfile', '-NoExit', '-Command', ${powerShellString(command)}` : "'-NoProfile', '-NoExit'";
       const script = `Start-Process -FilePath (Join-Path $PSHOME 'powershell.exe') -ArgumentList ${args} -ErrorAction Stop`;
@@ -1127,7 +1204,7 @@ else exit 1; fi`;
     const detectedPlatform = this.platform();
     const isCurrentOsTab = this.guideTab === detectedPlatform;
 
-    const pmLabel = isWindows ? "winget" : isMac ? "brew" : "package manager";
+    const pmLabel = isWindows ? (this.depStatus?.has_winget === false ? "direct download" : "winget") : isMac ? "brew" : "package manager";
 
     const setup = shared(SETUP_KEY);
     const isInstalling = Boolean(setup?.installing);
@@ -1314,7 +1391,7 @@ else exit 1; fi`;
                 v_flex()
                   .gap(4)
                   .child(div().font_bold().text_size(11.5).text_color("#89b4fa").child("1. Required: Audio Engine (Direct Streams & Radio)"))
-                  .child(div().text_size(10.5).text_color(t.muted).child("Install Python and FFmpeg (includes ffplay) with WinGet:"))
+                  .child(div().text_size(10.5).text_color(t.muted).child(this.depStatus?.has_winget === false ? "WinGet was not found on this PC. Click Auto-Install above to download Python and FFmpeg directly instead:" : "Install Python and FFmpeg (includes ffplay) with WinGet:"))
                   .child(cmdBox(wingetCommand("python")))
                   .child(cmdBox(wingetCommand("ffmpeg")))
                   .child(div().text_size(9.5).text_color(t.dim).child("Or with Chocolatey: choco install ffmpeg · Or Scoop: scoop install ffmpeg"))

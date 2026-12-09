@@ -202,7 +202,13 @@ def test_7_missing_dependency_reporting():
          patch.object(player, "run_cmd", return_value=SimpleNamespace(returncode=0, stdout=b"ffplay version")):
         assert player.find_player_bin().endswith(r"WinGet\Links\ffplay.exe")
         walk.assert_not_called()
-    print("PASS: Test 7 - Missing dependency guidance and fast Windows player discovery verified")
+    with patch.object(player.sys, "platform", "win32"), patch.object(player.shutil, "which", return_value=None), \
+         patch.object(player.os.path, "isfile", side_effect=lambda path: "tools" in str(path)):
+        player_candidates = [c for c in player.player_candidates() if isinstance(c, str)]
+        assert any(c.endswith("ffplay.exe") and "tools" in c for c in player_candidates)
+        ytdlp_candidates = [c for c in player.ytdlp_candidates() if isinstance(c, str)]
+        assert any(c.endswith("yt-dlp.exe") and "tools" in c for c in ytdlp_candidates)
+    print("PASS: Test 7 - Missing dependency guidance, fast Windows player discovery, and Pixel HQ tools discovery verified")
 
 def test_8_next_prev_cycling():
     print("=== Test 8: Next and Previous Preset Cycling ===")

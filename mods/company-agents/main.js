@@ -638,7 +638,7 @@ export default class Agents extends View {
   }
 
   openChangelog() {
-    openOverlay({ mod: "company-agents", kind: "dialog", frame: "none", width: 0.62, height: 0.84, props: { changelog: true } });
+    openOverlay({ mod: "company-agents", kind: "dialog", frame: "none", width: 680, height: 480, props: { changelog: true } });
   }
 
   changelog(t) {

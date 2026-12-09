@@ -405,8 +405,8 @@ async function runTests() {
 
   // 4. Verify company-status status bar pill triggers company-agents.update and shows transition
   assert.ok(statusSrc.includes('id("update-status-pill")'), "company-status must include update-status-pill");
-  assert.ok(statusSrc.includes("✨ New update: ${verText}"), "company-status must show '✨ New update: ${verText}' for normal type");
-  assert.ok(statusSrc.includes("⚠️ Urgent update: ${verText}"), "company-status must show '⚠️ Urgent update: ${verText}' for urgent type");
+  assert.ok(statusSrc.includes("New update: ${verText}"), "company-status must show 'New update: ${verText}' for normal type");
+  assert.ok(statusSrc.includes("Urgent update: ${verText}"), "company-status must show 'Urgent update: ${verText}' for urgent type");
   assert.ok(statusSrc.includes('run("company-agents.update")'), "update-status-pill must trigger company-agents.update on click");
   assert.ok(statusSrc.includes('id("btn-check-update")'), "company-status must show a manual update check button");
   assert.ok(statusSrc.includes('run("company-agents.checkUpdate")'), "company-status check button must trigger the manual update check");
@@ -424,7 +424,7 @@ async function runTests() {
 
   assert.ok(statusSrc.includes('props: { changelog: true } })'), "changelog button must open the dialog itself (company-agents can be hidden)");
   assert.ok(agentsSrc.includes('if (props()?.changelog) return this.changelog(t)'));
-  assert.match(agentsSrc, /openChangelog\(\) \{\s+openOverlay\(\{ mod: "company-agents", kind: "dialog", frame: "none", width: 0\.62, height: 0\.84, props: \{ changelog: true \}/);
+  assert.match(agentsSrc, /openChangelog\(\) \{\s+openOverlay\(\{ mod: "company-agents", kind: "dialog", frame: "none", width: 680, height: 480, props: \{ changelog: true \}/);
   await testUpdateBehavior(agentsUpdaterSrc);
   console.log("PASS: commit-pinned downloads, fallback, timeout, failures, reload recovery, and changelog");
   await testNetworkRetry(agentsUpdaterSrc);

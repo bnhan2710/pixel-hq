@@ -315,14 +315,14 @@ export default class WorkspaceStatus extends View {
         h_flex().id("update-status-pill").gap(6).items_center().px(7).py(2)
           .bg("#89b4fa").text_color(t.chrome)
           .tooltip("Downloading and installing the Pixel HQ update")
-          .child(div().font_bold().text_size(11).child("⏳ Updating Pixel HQ..."))
+          .child(svg("mods/company-status/hourglass.svg").size(12)).child(div().font_bold().text_size(11).child("Updating Pixel HQ..."))
       ))
       .when(Boolean(!this.showingUpdate && shared("pixel-hq.new-version")), (el) => {
         const upd = shared("pixel-hq.new-version");
         const urgent = Boolean(upd?.isUrgent);
         const pillBg = urgent ? (t.blocked ?? "#f38ba8") : t.accent;
         const verText = upd?.versionLabel ?? `v${upd.version}`;
-        const pillText = urgent ? `⚠️ Urgent update: ${verText}` : `✨ New update: ${verText}`;
+        const pillText = urgent ? `Urgent update: ${verText}` : `New update: ${verText}`;
         const tooltip = `Install Pixel HQ ${verText}`;
         return el.child(
           h_flex().id("update-status-pill").gap(6).items_center().px(7).py(2)
@@ -330,7 +330,7 @@ export default class WorkspaceStatus extends View {
             .tooltip(tooltip)
             .on_click(() => agentsShown(layout())
               ? run("company-agents.update")
-              : openOverlay({ mod: "company-agents", kind: "dialog", frame: "none", width: 0.62, height: 0.84, props: { changelog: true, update: true } }))
+              : openOverlay({ mod: "company-agents", kind: "dialog", frame: "none", width: 680, height: 480, props: { changelog: true, update: true } }))
             .child(div().font_bold().text_size(11).child(pillText))
         );
       })
@@ -338,11 +338,11 @@ export default class WorkspaceStatus extends View {
         .tooltip("Check for a new Pixel HQ release")
         .on_click(() => agentsShown(layout())
           ? run("company-agents.checkUpdate")
-          : openOverlay({ mod: "company-agents", kind: "dialog", frame: "none", width: 0.62, height: 0.84, props: { changelog: true, checkUpdate: true } }))
+          : openOverlay({ mod: "company-agents", kind: "dialog", frame: "none", width: 680, height: 480, props: { changelog: true, checkUpdate: true } }))
         .child((() => { const stamp = shared("pixel-hq.checking-update"); return stamp && Date.now() - stamp < 30000 ? "CHECKING…" : "CHECK UPDATE"; })()))
       .child(chip(h_flex(), t).id("btn-changelog")
         .tooltip("View Pixel HQ release notes")
-        .on_click(() => openOverlay({ mod: "company-agents", kind: "dialog", frame: "none", width: 0.62, height: 0.84, props: { changelog: true } }))
+        .on_click(() => openOverlay({ mod: "company-agents", kind: "dialog", frame: "none", width: 680, height: 480, props: { changelog: true } }))
         .child("CHANGELOG"))
       .when(n("working") > 0, el => el.child(pill("#89b4fa", `${n("working")} typing`)))
       .when(n("blocked") > 0, el => el.child(div().id("needs-you-pill").cursor_pointer().px(4).hover(s => s.bg(t.hover))
@@ -375,7 +375,7 @@ export default class WorkspaceStatus extends View {
                   cx.stop_propagation();
                   hideMusicBox(cx);
                 })
-                .child(div().text_size(10).child("⏳"))
+                .child(svg("mods/company-status/hourglass.svg").size(12).text_color("#f9e2af"))
                 .child(div().truncate().text_size(11).font_semibold().child("Installing..."));
             }
             const isPlaying = Boolean(m?.playing);
@@ -391,7 +391,7 @@ export default class WorkspaceStatus extends View {
             const dur = Number(m?.duration || 0);
             const timeText = dur > 0 ? `${formatTime(liveElapsed)}/${formatTime(dur)}` : formatTime(liveElapsed);
             if (isPlaying || isPaused || isBuffering) {
-              const playPauseIcon = isPlaying ? "⏸" : "▶";
+              const playPauseIcon = isPlaying ? "pause" : "play";
               const playPauseTooltip = isPlaying ? "Pause" : "Resume";
               return h_flex()
                 .id("btn-music-bar")
@@ -421,7 +421,7 @@ export default class WorkspaceStatus extends View {
                     .hover((s) => s.bg(t.hover).text_color(t.foreground))
                     .tooltip("Previous track / station")
                     .on_click((_e, cx) => this.musicAction("prev", cx))
-                    .child("⏮")
+                    .child(svg("mods/company-status/prev.svg").size(13))
                 )
                 .child(
                   div()
@@ -437,7 +437,7 @@ export default class WorkspaceStatus extends View {
                     .hover((s) => s.bg(t.hover))
                     .tooltip(playPauseTooltip)
                     .on_click((_e, cx) => this.musicAction(isPlaying ? "pause" : "resume", cx))
-                    .child(isBuffering ? "⏳" : playPauseIcon)
+                    .child(isBuffering ? svg("mods/company-status/hourglass.svg").size(13).text_color("#f9e2af") : svg(`mods/company-status/${playPauseIcon}.svg`).size(13).text_color(isPlaying ? "#a6e3a1" : "#89b4fa"))
                 )
                 .child(
                   div()
@@ -453,7 +453,7 @@ export default class WorkspaceStatus extends View {
                     .hover((s) => s.bg(t.hover))
                     .tooltip("Stop playback")
                     .on_click((_e, cx) => this.musicAction("stop", cx))
-                    .child("⏹")
+                    .child(svg("mods/company-status/stop.svg").size(12))
                 )
                 .child(
                   div()
@@ -469,7 +469,7 @@ export default class WorkspaceStatus extends View {
                     .hover((s) => s.bg(t.hover).text_color(t.foreground))
                     .tooltip("Next track / station")
                     .on_click((_e, cx) => this.musicAction("next", cx))
-                    .child("⏭")
+                    .child(svg("mods/company-status/next.svg").size(13))
                 )
                 .child(
                   h_flex()

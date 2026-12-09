@@ -157,6 +157,10 @@ function Invoke-DirectDownload($name) {
       if ($code -ne 0) { return $code }
       $process = Start-Process -FilePath $installer -ArgumentList '/quiet', 'InstallAllUsers=0', 'PrependPath=1', 'Include_launcher=1', 'Include_test=0' -Wait -PassThru
       $log.WriteLine('Python installer exit code: ' + $process.ExitCode)
+      if ($process.ExitCode -ne 0 -and $env:LOCALAPPDATA) {
+        $pythonExe = Join-Path $env:LOCALAPPDATA 'Programs\Python\Python313\python.exe'
+        if (Test-Path -LiteralPath $pythonExe -PathType Leaf) { $log.WriteLine('Python executable found despite installer exit code'); return 0 }
+      }
       return $process.ExitCode
     }
     $log.WriteLine('Unknown package: ' + $name)
@@ -316,8 +320,11 @@ async function hostPathFromAppHome(path) {
 async function windowsPythonPaths() {
   const script = await readTextFile(pathFromAppHome("mods/company-music/find-python.ps1")).catch(() => null);
   if (!script) return [];
-  const result = await exec("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", script], { on: null, timeout: 4000 }).catch(() => null);
-  return result?.stdout?.trim().split(/\r?\n/).filter(Boolean) ?? [];
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const result = await exec("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", script], { on: null, timeout: 15000 }).catch(() => null);
+    if (result?.code === 0) return result.stdout?.trim().split(/\r?\n/).filter(Boolean) ?? [];
+  }
+  return [];
 }
 
 async function probePython(candidates, isWindows) {

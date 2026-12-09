@@ -865,6 +865,7 @@ async function testWindowsSetupRecovery() {
   hasPlayer = false;
   playerMissing = false;
   recoveredPlayer = null;
+  assert.match(readFileSync(new URL("../mods/company-music/find-python.ps1", import.meta.url), "utf8"), /Programs\\Python/);
   await music.checkDeps(cx);
   assert.equal(music.depStatus.has_winget, false);
   click("⚡ Auto-Install (direct download)");

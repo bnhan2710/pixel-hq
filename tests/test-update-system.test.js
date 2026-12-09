@@ -365,6 +365,27 @@ async function runTests() {
   assert.ok(agentsUpdaterSrc.includes("Pixel HQ updated!"), "updater must notify updated on completion");
   console.log("PASS: company-agents/updater.js exports background check & execute without modal or progress window");
 
+  for (const mod of ["company-agents", "company-music", "company-status"]) {
+    const dir = path.resolve(__dirname, `../mods/${mod}`);
+    const files = fs.readdirSync(dir).filter((name) => name.endsWith(".js"));
+    const exportsByFile = new Map(files.map((name) => {
+      const src = fs.readFileSync(path.join(dir, name), "utf8");
+      return [name, new Set([...src.matchAll(/^export (?:async function|function|const|let|class) (\w+)/gm)].map(([, exportName]) => exportName))];
+    }));
+    for (const name of files) {
+      const src = fs.readFileSync(path.join(dir, name), "utf8");
+      for (const [, importList, target] of src.matchAll(/import \{([^}]*)\} from "\.\/([\w-]+\.js)";/gs)) {
+        const exported = exportsByFile.get(target);
+        assert.ok(exported, `${mod}/${name} imports missing sibling file ${target}`);
+        for (const part of importList.split(",")) {
+          const imported = part.trim().split(" as ").pop().trim();
+          if (imported) assert.ok(exported.has(imported), `${mod}/${name} imports ${imported} from ${target} but ${target} does not export it`);
+        }
+      }
+    }
+  }
+  console.log("PASS: sibling imports in company-agents, company-music, and company-status resolve to real exports");
+
   // 3. Verify isUrgentUpdate classification
   function testIsUrgent(type) {
     const t = String(type ?? "").toLowerCase().trim();

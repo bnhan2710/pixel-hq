@@ -866,6 +866,7 @@ async function testWindowsSetupRecovery() {
   playerMissing = false;
   recoveredPlayer = null;
   assert.match(readFileSync(new URL("../mods/company-music/find-python.ps1", import.meta.url), "utf8"), /Programs\\Python/);
+  assert.ok(source.includes("windowsAbsolutePythonPaths"), "music mod must probe absolute Python paths without PowerShell");
   await music.checkDeps(cx);
   assert.equal(music.depStatus.has_winget, false);
   click("⚡ Auto-Install (direct download)");

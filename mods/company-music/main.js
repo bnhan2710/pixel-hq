@@ -337,6 +337,15 @@ async function probePython(candidates, isWindows) {
   return null;
 }
 
+function windowsAbsolutePythonPaths() {
+  const home = appHome().replace(/[\\/]+\.config[\\/]+herdr-app[\\/]*$/i, "");
+  if (!home || home === appHome()) return [];
+  return ["313", "312", "311", "310", "39"].flatMap((version) => [
+    `${home}\\AppData\\Local\\Programs\\Python\\Python${version}\\python.exe`,
+    `C:\\Program Files\\Python${version}\\python.exe`,
+  ]);
+}
+
 async function getPythonBin() {
   if (detectedPythonBin) return detectedPythonBin;
   const platform = await detectHostPlatform();
@@ -345,6 +354,9 @@ async function getPythonBin() {
   const candidates = isWin ? ["python", "py", "python3"] : ["python3", "python"];
   if (isMac) candidates.unshift("/opt/homebrew/bin/python3", "/usr/local/bin/python3");
   detectedPythonBin = await probePython(candidates, isWin);
+  if (!detectedPythonBin && isWin) {
+    detectedPythonBin = await probePython(windowsAbsolutePythonPaths(), true);
+  }
   if (!detectedPythonBin && isWin) {
     detectedPythonBin = await probePython(await windowsPythonPaths(), true);
   }

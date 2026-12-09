@@ -503,6 +503,8 @@ function elementStub() {
 async function testWindowsSetupRecovery() {
   const values = new Map();
   const userHome = "C:/Users/Test's App";
+  const appPath = String.raw`\\?\C:\Users\Test's App\herdr`;
+  const musicPath = `${appPath}\\mods\\company-music`;
   const python = `${userHome}/AppData/Local/Programs/Python/Python313/python.exe`;
   const track = "https://stream.example.com/live.mp3";
   let installed = false;
@@ -521,12 +523,15 @@ async function testWindowsSetupRecovery() {
     h_flex: elementStub,
     Input: { new: elementStub },
     theme: () => ({ foreground: "#cdd6f4", dim: "#6c7086" }),
-    appHome: () => `${userHome}/herdr`,
+    appHome: () => `${appPath}\\`,
     window: () => null,
     shared: (key) => values.get(key),
     setShared: (key, value) => values.set(key, value),
     settings: () => ({ wsl: "Ubuntu" }),
-    readTextFile: async () => readFileSync(new URL("../mods/company-music/find-python.ps1", import.meta.url), "utf8"),
+    readTextFile: async (path) => {
+      assert.equal(path, `${musicPath}\\find-python.ps1`);
+      return readFileSync(new URL("../mods/company-music/find-python.ps1", import.meta.url), "utf8");
+    },
     exec: async (bin, args, options) => {
       assert.strictEqual(options.on, null);
       if (bin === "powershell.exe") {
@@ -540,6 +545,7 @@ async function testWindowsSetupRecovery() {
           return { code: 0 };
         }
         if (script.includes("Remove-Item")) return { code: 0 };
+        assert.ok(script.includes(`${appPath.replace(/'/g, "''")}\\.music-install-`));
         const packages = Array.from(script.matchAll(/\$wingetArgs \+ @\('([^']+)'/g), ([, name]) => name);
         assert.ok(packages.length);
         installedPackages.push(packages);
@@ -553,6 +559,7 @@ async function testWindowsSetupRecovery() {
       if (bin === "python" && args[0] === "-c") return { code: 0, stdout: "" };
       if (bin !== python || !installed) throw new Error("Executable missing from inherited PATH");
       if (args[0] === "-c") return { code: 0, stdout: "PIXEL_HQ_PYTHON" };
+      assert.equal(args[0], `${musicPath}\\player.py`);
       if (args[1] === "check" && checkFailure) {
         if (checkFailure instanceof Error) throw checkFailure;
         return checkFailure;
@@ -669,11 +676,14 @@ async function testWindowsSetupRecovery() {
   await music.checkDeps(cx);
   assert.equal(music.depStatus.has_python, true);
   assert.equal(music.depStatus.has_player, null);
-  click("⚡ Auto-Install (winget)");
+  assert.equal(findButton(music.render(), "⚡ Auto-Install (winget)"), undefined);
+  click("🔄 Re-check");
   await cx.task;
-  assert.match(music.installMsg, /Python could not open MusicBox’s player\.py/);
+  assert.match(music.installMsg, /MusicBox’s player\.py is missing/);
   assert.equal(installedPackages.length, 4);
   for (const [result, expected] of [
+    [{ code: 2, stdout: "", stderr: "python.exe: can't open file 'C:/Private/player.py': [Errno 13] Permission denied" }, /does not have permission/],
+    [{ code: 2, stdout: "", stderr: "python.exe: can't open file 'C:/Private/player.py': [Errno 22] Invalid argument" }, /Check the Herdr app home path/],
     [new Error("python took longer than 10 s and was stopped"), /timed out after 10 seconds/],
     [{ code: 1, stdout: "", stderr: "Traceback...\nPermissionError: C:/Private/player.py" }, /PermissionError, exit code 1/],
     [{ code: 0, stdout: "unrecognized output" }, /Python is available, but MusicBox could not check/],

@@ -87,6 +87,14 @@ const PIXEL_HQ_FILES = [
   "themes/pixel-hq.json",
 ];
 
+function pathFromAppHome(path) {
+  const home = appHome();
+  if (/^[a-z]:[\\/]|^\\\\/i.test(home)) {
+    return `${home.replace(/[\\/]+$/, "")}/${path}`.replace(/\//g, "\\");
+  }
+  return `${home.replace(/\/+$/, "")}/${path}`;
+}
+
 async function github(ref) {
   const res = await fetch(`${REPO_API}/${ref}`, {
     headers: { "User-Agent": "Pixel-HQ-Updater" },
@@ -147,7 +155,7 @@ export async function readInstalledRelease() {
   const installed = shared("pixel-hq.updated");
   if (installed?.tag) return installed;
   try {
-    const legacy = JSON.parse(await readTextFile(`${appHome()}/${LEGACY_VERSION_FILE}`));
+    const legacy = JSON.parse(await readTextFile(pathFromAppHome(LEGACY_VERSION_FILE)));
     if (legacy?.migrationTag) {
       const pending = shared("pixel-hq.new-version");
       const version = pending?.currentVersion && compareVersions(pending.currentVersion, legacy.version) < 0
@@ -237,7 +245,7 @@ async function prepareUpdate(ref, active) {
       if (res.status === 404 && !listed && path !== "mods/company-agents/main.js") return null;
       if (!res.ok) throw new Error(`HTTP ${res.status} while fetching ${path}`);
       const content = await res.text();
-      const target = `${appHome()}/${path}`;
+      const target = pathFromAppHome(path);
       const current = await readTextFile(target).catch(() => null);
       return current === content ? null : { path, target, content, current };
     }));
@@ -245,9 +253,10 @@ async function prepareUpdate(ref, active) {
   }
 
   const order = ({ path }) => {
-    if (path === "mods/company-agents/main.js") return 3;
-    if (path.startsWith("mods/company-agents/")) return 2;
-    if (path === "layouts/pixel-hq.json") return 1;
+    if (path === "mods/company-agents/main.js") return 4;
+    if (path.startsWith("mods/company-agents/")) return 3;
+    if (path === "layouts/pixel-hq.json") return 2;
+    if (path === "mods/company-music/main.js" || path === "mods/company-status/main.js") return 1;
     return 0;
   };
   changed.sort((a, b) => order(a) - order(b));

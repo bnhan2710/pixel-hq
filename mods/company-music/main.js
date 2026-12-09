@@ -141,7 +141,7 @@ async function ensureMusicHotkey(cx) {
   try {
     const home = appHome();
     if (!home) return;
-    const path = `${home}/keys.json`;
+    const path = pathFromAppHome("keys.json", home);
     const raw = await readTextFile(path).catch(() => null);
     if (!raw) return;
     const parsed = JSON.parse(raw);
@@ -164,7 +164,7 @@ async function syncSettingsVisibility(disabled) {
   try {
     const home = appHome();
     if (!home) return;
-    const path = `${home}/settings.json`;
+    const path = pathFromAppHome("settings.json", home);
     const raw = await readTextFile(path).catch(() => null);
     if (!raw) return;
     const parsed = JSON.parse(raw);
@@ -188,8 +188,15 @@ async function syncSettingsVisibility(disabled) {
 
 let detectedPythonBin = null;
 
+function pathFromAppHome(path, home = appHome()) {
+  if (/^[a-z]:[\\/]|^\\\\/i.test(home)) {
+    return `${home.replace(/[\\/]+$/, "")}/${path}`.replace(/\//g, "\\");
+  }
+  return `${home.replace(/\/+$/, "")}/${path}`;
+}
+
 async function windowsPythonPaths() {
-  const script = await readTextFile(`${appHome()}/mods/company-music/find-python.ps1`).catch(() => null);
+  const script = await readTextFile(pathFromAppHome("mods/company-music/find-python.ps1")).catch(() => null);
   if (!script) return [];
   const result = await exec("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", script], { on: null, timeout: 4000 }).catch(() => null);
   return result?.stdout?.trim().split(/\r?\n/).filter(Boolean) ?? [];
@@ -218,7 +225,7 @@ async function getPythonBin() {
 }
 
 function execPlayer(bin, args, timeout) {
-  const script = `${appHome()}/mods/company-music/player.py`;
+  const script = pathFromAppHome("mods/company-music/player.py");
   return exec(bin, [script, ...args], { on: null, timeout });
 }
 
@@ -241,7 +248,13 @@ function describeCheckFailure(result) {
     return `The MusicBox dependency check timed out after ${DEPENDENCY_CHECK_TIMEOUT / 1000} seconds. Click Re-check.`;
   }
   if (/can't open file/i.test(result?.stderr || "")) {
-    return "Python could not open MusicBox’s player.py. Reinstall the Pixel HQ mod files, then click Re-check.";
+    if (/\[Errno 2\]/i.test(result.stderr)) {
+      return "MusicBox’s player.py is missing. Update or reinstall Pixel HQ, then click Re-check.";
+    }
+    if (/\[Errno (13|1)\]/i.test(result.stderr)) {
+      return "Python does not have permission to read MusicBox’s player.py. Check the file permissions, then click Re-check.";
+    }
+    return "Python could not open MusicBox’s player.py. Check the Herdr app home path, then click Re-check.";
   }
   if (Number.isInteger(result?.code) && result.code !== 0) {
     const reason = result.stderr?.trim().split(/\r?\n/).pop()?.match(/^(\w*(?:Error|Exception)):/)?.[1];
@@ -448,7 +461,7 @@ export default class CompanyMusic extends View {
       msg: `Installing ${packages.join(", ")} via ${INSTALLER_NAMES[platform]}...`,
       startedAt,
       expiresAt: startedAt + INSTALL_TIMEOUT + 15000,
-      logPath: `${appHome()}/.music-install-${startedAt}-${packages.join("-")}.log`,
+      logPath: pathFromAppHome(`.music-install-${startedAt}-${packages.join("-")}.log`),
       ytDlpOnly
     };
     this.installMsg = null;
@@ -1005,6 +1018,7 @@ else exit 1; fi`;
     const isInstalling = Boolean(setup?.installing);
     const isChecking = this.setupChecking && !isInstalling;
     const setupBusy = isChecking || isInstalling;
+    const showAutoInstall = setupBusy || !this.depStatus?.check_error || missingPackages(this.depStatus).length > 0;
     const installMsg = setup?.logPath ? setup.msg : this.installMsg || setup?.msg;
 
     const copyBtn = (cmd, label) => {
@@ -1260,7 +1274,7 @@ else exit 1; fi`;
                 h_flex()
                   .gap(6)
                   .items_center()
-                  .child(
+                  .when(showAutoInstall, (row) => row.child(
                     div()
                       .id("music-setup-auto-install")
                       .h(28)
@@ -1286,7 +1300,7 @@ else exit 1; fi`;
                       .font_bold()
                       .text_size(11)
                       .child(isInstalling ? `⏳ Installing (${pmLabel})...` : isChecking ? "⏳ Checking…" : `⚡ Auto-Install (${pmLabel})`)
-                  )
+                  ))
                   .child(
                     div()
                       .id("music-setup-open-terminal")

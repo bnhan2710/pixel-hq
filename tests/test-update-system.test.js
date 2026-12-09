@@ -9,6 +9,7 @@ const linkedFiles = [
   "mods/company-agents/session-history.py",
   "mods/company-agents/linked-sessions.js",
 ];
+const musicFiles = ["mods/company-music/main.js", "mods/company-music/player.py", "mods/company-status/main.js"];
 const commitRef = "a".repeat(40);
 const releases = [
   { tag_name: "v1.8.6", body: "Update the preview." },
@@ -34,7 +35,7 @@ async function updateHarness(source, options = {}, state = new Map(), files = ne
     json: async () => body,
   });
   const host = {
-    appHome: () => "/app",
+    appHome: () => options.appHome ?? "/app",
     readTextFile: async (target) => {
       if (!files.has(target)) throw new Error("Missing file");
       return files.get(target);
@@ -54,12 +55,13 @@ async function updateHarness(source, options = {}, state = new Map(), files = ne
       if (url.endsWith("/commits/refs/tags/v1.8.7") && !options.missingTag) return response({ sha: commitRef });
       if (url.includes(`/git/trees/${commitRef}?`) && !options.fallback) return response({
         sha: "tree-ref",
-        tree: [versionFile, modFile, mainFile].map(path => ({ type: "blob", path })),
+        tree: [versionFile, modFile, mainFile, ...(options.music ? musicFiles : [])].map(path => ({ type: "blob", path })),
       });
       if (options.hang && url.includes("raw.githubusercontent.com")) return new Promise(() => {});
       if (!options.missingFile && url.endsWith(`/${commitRef}/${mainFile}`)) return response("updated main");
       if (url.endsWith(`/${commitRef}/${modFile}`)) return response("updated updater");
       if (options.linked && linkedFiles.some(file => url.endsWith(`/${commitRef}/${file}`))) return response("linked sessions");
+      if (options.music && musicFiles.some(file => url.endsWith(`/${commitRef}/${file}`))) return response("music file");
       return { ok: false, status: 404 };
     },
   };
@@ -90,6 +92,13 @@ async function testUpdateBehavior(source) {
   assert.equal(success.state.get("pixel-hq.updated").version, latestNotes.version);
   assert.equal(success.state.get("pixel-hq.updated").previousVersion, "1.8.6");
   assert.equal(success.notifications.at(-1).action.name, "company-agents.changelog");
+
+  const windowsHome = String.raw`\\?\C:\Users\Music Box\herdr`;
+  const windows = await updateHarness(source, { appHome: `${windowsHome}\\`, music: true });
+  await windows.mod.executePixelHqUpdate(windows.cx);
+  assert.deepEqual(windows.writes.slice(0, 3), [musicFiles[1], musicFiles[0], musicFiles[2]]
+    .map((file) => `${windowsHome}\\${file.replaceAll("/", "\\")}`));
+  assert.equal(windows.state.get("pixel-hq.updated").version, latestNotes.version);
 
   const installed = { version: "1.8.5", notes: "Reset the office immediately." };
   const upgrade = await updateHarness(source, {}, new Map(), new Map([[`/app/${versionFile}`, JSON.stringify(installed)]]));

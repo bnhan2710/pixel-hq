@@ -65,6 +65,56 @@ function pathFromAppHome(path, home = appHome()) {
   return `${home.replace(/\/+$/, "")}/${path}`;
 }
 
+// exec() runs in herdr-core's environment, which is not always the window's OS: with WSL active
+// the window reports "windows" while python, ffplay and every path used by exec() live in the distro.
+let hostPlatform = null;
+const hostHomes = new Map();
+
+function windowPlatform() {
+  const platform = window()?.platform;
+  if (platform) return platform;
+  return /^[A-Z]:[\\/]|^\\\\/i.test(appHome()) ? "windows" : null;
+}
+
+async function detectHostPlatform() {
+  if (hostPlatform) return hostPlatform;
+  const result = await exec("uname", ["-s"], { on: null, timeout: 4000 }).catch(() => null);
+  const kernel = result?.code === 0 ? result.stdout.trim() : "";
+  const detected = kernel === "Linux" ? "linux" : kernel === "Darwin" ? "macos" : windowPlatform();
+  if (detected) hostPlatform = detected;
+  return detected;
+}
+
+// appHome() is a Windows path under WSL; programs run by exec() need it as a Linux path.
+function wslMountPath(home) {
+  return `/mnt/${home[0].toLowerCase()}/${home.slice(3).replace(/\\/g, "/")}`;
+}
+
+function isWindowsPath(path) {
+  return /^[a-z]:[\\/]/i.test(path);
+}
+
+// Synchronous: usable once detectHostPlatform() has run, which every dependency check does first.
+function hostAppHomeSync() {
+  const home = appHome();
+  if (!isWindowsPath(home) || hostPlatform === "windows" || !hostPlatform) return home;
+  return hostHomes.get(home) || wslMountPath(home);
+}
+
+async function hostAppHome() {
+  const home = appHome();
+  if (!isWindowsPath(home) || await detectHostPlatform() === "windows") return home;
+  if (!hostHomes.has(home)) {
+    const result = await exec("wslpath", ["-u", home], { on: null, timeout: 4000 }).catch(() => null);
+    hostHomes.set(home, (result?.code === 0 && result.stdout.trim()) || wslMountPath(home));
+  }
+  return hostHomes.get(home);
+}
+
+async function hostPathFromAppHome(path) {
+  return pathFromAppHome(path, await hostAppHome());
+}
+
 async function windowsPythonPaths() {
   const script = await readTextFile(pathFromAppHome("mods/company-music/find-python.ps1")).catch(() => null);
   if (!script) return [];
@@ -84,8 +134,8 @@ async function probePython(candidates, isWindows) {
 
 async function getPythonBin() {
   if (detectedPythonBin) return detectedPythonBin;
-  const platform = window()?.platform;
-  const isWin = platform ? platform === "windows" : /^[A-Z]:[\\/]|^\\\\/i.test(appHome());
+  const platform = await detectHostPlatform();
+  const isWin = platform === "windows";
   const isMac = platform === "macos";
   const candidates = isWin ? ["python", "py", "python3"] : ["python3", "python"];
   if (isMac) candidates.unshift("/opt/homebrew/bin/python3", "/usr/local/bin/python3");
@@ -99,15 +149,14 @@ async function getPythonBin() {
 async function runPlayer(args, timeout = 15000) {
   const bin = await getPythonBin();
   if (!bin) return null;
-  const script = pathFromAppHome("mods/company-music/player.py");
+  const script = await hostPathFromAppHome("mods/company-music/player.py");
   const options = { on: null, timeout };
   let r = await exec(bin, [script, ...args], options).catch(() => null);
   if (/can't open file[^\r\n]*\[Errno 2\]/i.test(r?.stderr || "")) {
-    const recoveryPath = pathFromAppHome(PLAYER_RECOVERY_FILE);
-    const source = await readTextFile(recoveryPath).catch(() => null);
+    const source = await readTextFile(pathFromAppHome(PLAYER_RECOVERY_FILE)).catch(() => null);
     if (source?.startsWith("import ") && source.includes("\ndef cmd_check():") &&
         source.trimEnd().endsWith('if __name__ == "__main__":\n    main()')) {
-      r = await exec(bin, [recoveryPath, ...args], options).catch(() => null);
+      r = await exec(bin, [await hostPathFromAppHome(PLAYER_RECOVERY_FILE), ...args], options).catch(() => null);
     }
   }
   if (!r?.stdout) return null;

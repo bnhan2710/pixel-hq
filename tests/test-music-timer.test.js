@@ -3,6 +3,24 @@ import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { runInNewContext } from "node:vm";
 
+// A host answers `uname -s` like the real exec(): the window's own OS unless a test overrides exec.
+const HOST_KERNELS = { linux: "Linux\n", macos: "Darwin\n" };
+function runModule(code, context) {
+  if (typeof context?.exec !== "function") return runInNewContext(code, context);
+  const inner = context.exec;
+  const platform = context.window?.()?.platform;
+  return runInNewContext(code, {
+    ...context,
+    exec: async (bin, args, options) => {
+      if (bin === "uname" && !context.hostKernelOverride) {
+        if (HOST_KERNELS[platform]) return { code: 0, stdout: HOST_KERNELS[platform] };
+        throw new Error("Executable missing"); // Windows has no uname
+      }
+      return inner(bin, args, options);
+    },
+  });
+}
+
 function formatTime(seconds) {
   if (!seconds || isNaN(seconds) || seconds < 0) return "00:00";
   const s = Math.floor(seconds);
@@ -99,6 +117,66 @@ function testPauseAndResumeTransitions() {
   console.log("PASS: Pause and resume transitions maintain consistent elapsed counter");
 }
 
+async function testExecHostDiffersFromWindowPlatform() {
+  const windowsHome = "C:\\Users\\acer\\.config\\herdr-app";
+  for (const mod of ["company-music", "company-status"]) {
+    const source = readFileSync(new URL(`../mods/${mod}/main.js`, import.meta.url), "utf8");
+    const resolver = source.slice(source.indexOf("let detectedPythonBin"), source.indexOf("function formatTime"));
+    const runner = mod === "company-music" ? "(args) => execPlayer(bin, args, 5000)" : "(args) => runPlayer(args)";
+    const build = (exec) => runModule(`${resolver}\n(async () => { const bin = await getPythonBin(); return { bin, run: ${runner} }; })`,
+      { hostKernelOverride: true, appHome: () => windowsHome, window: () => ({ platform: "windows" }), exec, readTextFile: async () => null, fetch: async () => null });
+
+    // Windows window with WSL as "this computer": exec() runs in Linux.
+    const wslCalls = [];
+    const wsl = await build(async (bin, args) => {
+      wslCalls.push([bin, ...args]);
+      if (bin === "uname") return { code: 0, stdout: "Linux\n" };
+      if (bin === "wslpath") return { code: 0, stdout: "/mnt/c/Users/acer/.config/herdr-app\n" };
+      if (bin === "python3" && args[0] === "-c") {
+        assert.ok(!args[1].includes("win32"), "a Linux host must not be forced to report win32");
+        return { code: 0, stdout: "PIXEL_HQ_PYTHON" };
+      }
+      if (bin === "python3") return { code: 0, stdout: '{"status":"ok"}' };
+      throw new Error("Executable missing");
+    })();
+    assert.equal(wsl.bin, "python3");
+    const checked = await wsl.run(["check"]);
+    assert.equal(checked.status ?? JSON.parse(checked.stdout).status, "ok");
+    const played = wslCalls.find(([bin, first]) => bin === "python3" && first !== "-c");
+    assert.equal(played[1], "/mnt/c/Users/acer/.config/herdr-app/mods/company-music/player.py");
+
+    // wslpath missing: fall back to the /mnt/<drive> mapping.
+    const fallbackCalls = [];
+    const fallback = await build(async (bin, args) => {
+      fallbackCalls.push([bin, ...args]);
+      if (bin === "uname") return { code: 0, stdout: "Linux\n" };
+      if (bin === "python3" && args[0] === "-c") return { code: 0, stdout: "PIXEL_HQ_PYTHON" };
+      if (bin === "python3") return { code: 0, stdout: '{"status":"ok"}' };
+      throw new Error("Executable missing");
+    })();
+    await fallback.run(["check"]);
+    assert.equal(fallbackCalls.find(([bin, first]) => bin === "python3" && first !== "-c")[1],
+      "/mnt/c/Users/acer/.config/herdr-app/mods/company-music/player.py");
+
+    // Native Windows (no uname): Windows names, win32 check and the Windows path stay in force.
+    const nativeCalls = [];
+    const native = await build(async (bin, args) => {
+      nativeCalls.push([bin, ...args]);
+      if (bin === "python" && args[0] === "-c") {
+        assert.ok(args[1].includes("sys.platform == 'win32'"));
+        return { code: 0, stdout: "PIXEL_HQ_PYTHON" };
+      }
+      if (bin === "python") return { code: 0, stdout: '{"status":"ok"}' };
+      throw new Error("Executable missing");
+    })();
+    assert.equal(native.bin, "python");
+    await native.run(["check"]);
+    assert.equal(nativeCalls.find(([bin, first]) => bin === "python" && first !== "-c")[1],
+      `${windowsHome}\\mods\\company-music\\player.py`);
+  }
+  console.log("PASS: MusicBox runs python and player.py in the exec host (WSL) while the window is Windows, and Windows hosts are unchanged");
+}
+
 async function testBinaryResolutionCaching() {
   for (const mod of ["company-music", "company-status"]) {
     const source = readFileSync(new URL(`../mods/${mod}/main.js`, import.meta.url), "utf8");
@@ -110,6 +188,7 @@ async function testBinaryResolutionCaching() {
         appHome: () => "/Users/test/.config/herdr-app",
         window: () => ({ platform: "macos" }),
         exec: async (bin, args) => {
+          if (bin === "uname") return { code: 0, stdout: "Darwin\n" };
           calls.push([bin, args[0] === "-c" ? "probe" : args.at(-1)]);
           if (!available.has(bin)) throw new Error("Executable missing");
           if (args[0] === "--version") return { code: 0 };
@@ -117,7 +196,7 @@ async function testBinaryResolutionCaching() {
           return { code: 0, stdout: '{"status":"ok"}' };
         },
       };
-      const runPlayer = runInNewContext(resolver + "\nrunPlayer", context);
+      const runPlayer = runModule(resolver + "\nrunPlayer", context);
       assert.equal(await runPlayer(["next"]), null);
       assert.ok(calls.every(([, action]) => action === "probe"));
       const python = `${homebrew}/python3`;
@@ -131,7 +210,7 @@ async function testBinaryResolutionCaching() {
       if (mod === "company-music") {
         const brew = `${homebrew}/brew`;
         available.add(brew);
-        const findHomebrew = runInNewContext(resolver + "\nfindHomebrew", { ...context });
+        const findHomebrew = runModule(resolver + "\nfindHomebrew", { ...context });
         assert.equal(await findHomebrew(), brew);
       }
     }
@@ -179,7 +258,7 @@ async function testMacAutoInstall() {
       throw new Error("Executable missing");
     },
   };
-  const Music = runInNewContext(source.replace(/^import .+\n/gm, "").replace("export default class", "class") +
+  const Music = runModule(source.replace(/^import .+\n/gm, "").replace("export default class", "class") +
     "\nCompanyMusic", context);
   const music = new Music();
   const cx = {
@@ -244,7 +323,7 @@ async function testLinuxAndWindowsInstallProgress() {
     const calls = [];
     let release;
     const installation = new Promise((resolve) => { release = resolve; });
-    const Music = runInNewContext(source.replace(/^import .+\n/gm, "").replace("export default class", "class") +
+    const Music = runModule(source.replace(/^import .+\n/gm, "").replace("export default class", "class") +
       "\nCompanyMusic", {
       View: class {},
       appHome: () => platform === "windows" ? "C:/Users/Test's App/herdr" : "/home/test/herdr",
@@ -304,7 +383,7 @@ async function testSetupStageHandoffAndRetry() {
   const logs = new Map();
   let hasPython = false;
   let hasPlayer = false;
-  const Music = runInNewContext(source.replace(/^import .+\n/gm, "").replace("export default class", "class") +
+  const Music = runModule(source.replace(/^import .+\n/gm, "").replace("export default class", "class") +
     "\nCompanyMusic", {
     View: class {},
     appHome: () => "/home/test/herdr",
@@ -603,7 +682,7 @@ async function testWindowsSetupRecovery() {
     },
   };
   const source = readFileSync(new URL("../mods/company-music/main.js", import.meta.url), "utf8");
-  const Music = runInNewContext(source.replace(/^import .+\n/gm, "").replace("export default class", "class") + "\nCompanyMusic", context);
+  const Music = runModule(source.replace(/^import .+\n/gm, "").replace("export default class", "class") + "\nCompanyMusic", context);
   const music = new Music();
   music.guideTab = music.platform();
   music.searchResults = null;
@@ -674,7 +753,7 @@ async function testWindowsSetupRecovery() {
 
   const statusSource = readFileSync(new URL("../mods/company-status/main.js", import.meta.url), "utf8");
   const resolver = statusSource.slice(statusSource.indexOf("let detectedPythonBin"), statusSource.indexOf("function formatTime"));
-  const runPlayer = runInNewContext(resolver + "\nrunPlayer", { ...context });
+  const runPlayer = runModule(resolver + "\nrunPlayer", { ...context });
   assert.equal((await runPlayer(["status"])).playing, true);
 
   hasPlayer = false;
@@ -819,7 +898,7 @@ async function testMusicBoxSearchFlow() {
     },
   };
 
-  const exported = runInNewContext(
+  const exported = runModule(
     source.replace(/^import .+\n/gm, "").replace("export default class", "class") +
       "\n({ CompanyMusic, normalizePlayableUrl })",
     context
@@ -978,6 +1057,7 @@ testFormatTime();
 testTimerNoDoubleCountingAcrossTicks();
 testPauseAndResumeTransitions();
 await testBinaryResolutionCaching();
+await testExecHostDiffersFromWindowPlatform();
 await testMacAutoInstall();
 await testLinuxAndWindowsInstallProgress();
 await testSetupStageHandoffAndRetry();

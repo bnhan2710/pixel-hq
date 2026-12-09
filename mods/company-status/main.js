@@ -57,42 +57,30 @@ function isMusicBoxDisabled() {
 let detectedPythonBin = null;
 
 async function windowsPythonPaths() {
-  const script = String.raw`
-[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)
-$keys = @(
-  'HKCU:\Software\Python\PythonCore\*\InstallPath',
-  'HKLM:\Software\Python\PythonCore\*\InstallPath',
-  'HKLM:\Software\WOW6432Node\Python\PythonCore\*\InstallPath'
-)
-Get-Item -Path $keys -ErrorAction SilentlyContinue | ForEach-Object {
-  $exe = $_.GetValue('ExecutablePath')
-  $dir = $_.GetValue('')
-  if (-not $exe -and $dir) { $exe = Join-Path $dir 'python.exe' }
-  if ($exe -and (Test-Path -LiteralPath $exe -PathType Leaf)) { $exe }
-} | Select-Object -Unique
-exit 0`;
+  const script = await readTextFile(`${appHome()}/mods/company-music/find-python.ps1`).catch(() => null);
+  if (!script) return [];
   const result = await exec("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", script], { on: null, timeout: 4000 }).catch(() => null);
   return result?.stdout?.trim().split(/\r?\n/).filter(Boolean) ?? [];
 }
 
-async function probePython(candidates, script) {
+async function probePython(candidates) {
   for (const bin of candidates) {
-    const result = await exec(bin, [script, "check"], { on: null, timeout: 4000 }).catch(() => null);
-    if (result?.stdout?.includes('"status"')) return bin;
+    const result = await exec(bin, ["-c", "import sys; sys.exit(0 if sys.version_info >= (3, 7) else 1)"], { on: null, timeout: 4000 }).catch(() => null);
+    if (result?.code === 0) return bin;
   }
   return null;
 }
 
 async function getPythonBin() {
   if (detectedPythonBin) return detectedPythonBin;
-  const script = `${appHome()}/mods/company-music/player.py`;
-  const isWin = window()?.platform === "windows" || appHome().includes(":") || appHome().includes("\\");
-  const isMac = window()?.platform === "macos";
+  const platform = window()?.platform;
+  const isWin = platform ? platform === "windows" : /^[A-Z]:[\\/]|^\\\\/i.test(appHome());
+  const isMac = platform === "macos";
   const candidates = isWin ? ["python", "py", "python3"] : ["python3", "python"];
   if (isMac) candidates.unshift("/opt/homebrew/bin/python3", "/usr/local/bin/python3");
-  detectedPythonBin = await probePython(candidates, script);
+  detectedPythonBin = await probePython(candidates);
   if (!detectedPythonBin && isWin) {
-    detectedPythonBin = await probePython(await windowsPythonPaths(), script);
+    detectedPythonBin = await probePython(await windowsPythonPaths());
   }
   return detectedPythonBin;
 }

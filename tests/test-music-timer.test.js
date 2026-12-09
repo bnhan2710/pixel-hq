@@ -109,7 +109,7 @@ async function testBinaryResolutionCaching() {
         appHome: () => "/Users/test/.config/herdr-app",
         window: () => ({ platform: "macos" }),
         exec: async (bin, args) => {
-          calls.push([bin, args.at(-1)]);
+          calls.push([bin, args[0] === "-c" ? "probe" : args.at(-1)]);
           if (!available.has(bin)) throw new Error("Executable missing");
           if (args[0] === "--version") return { code: 0 };
           return { code: 0, stdout: '{"status":"ok"}' };
@@ -117,7 +117,7 @@ async function testBinaryResolutionCaching() {
       };
       const runPlayer = runInNewContext(resolver + "\nrunPlayer", context);
       assert.equal(await runPlayer(["next"]), null);
-      assert.ok(calls.every(([, action]) => action === "check"));
+      assert.ok(calls.every(([, action]) => action === "probe"));
       const python = `${homebrew}/python3`;
       available.add(python);
       assert.equal((await runPlayer(["next"])).status, "ok");
@@ -188,7 +188,7 @@ async function testMacAutoInstall() {
   assert.equal(music.showGuide, true);
   const install = music.runAutoInstall("macos", cx);
   await new Promise(setImmediate);
-  assert.deepEqual(installed, ["python", "ffmpeg", "yt-dlp"]);
+  assert.deepEqual(installed, ["python"]);
 
   const reopened = new Music();
   brewOutput = "==> Fetching downloads for: yt-dlp\n==> Downloading Deno\r==> Pouring deno\n";
@@ -212,7 +212,7 @@ async function testMacAutoInstall() {
   music.urlInput = { value: () => url };
   values.set("pixel-hq.music", { url, playing: true });
   await music.installYtDlpOnly(cx);
-  assert.deepEqual(installed, ["python", "ffmpeg", "yt-dlp", "yt-dlp"]);
+  assert.deepEqual(installed, ["python", "yt-dlp"]);
   assert.equal(music.installing, false);
   assert.equal(music.installSuccess, "yt-dlp installed successfully!");
   assert.deepEqual(timers, [4000]);
@@ -243,6 +243,7 @@ async function testLinuxAndWindowsInstallProgress() {
       setShared: (key, value) => values.set(key, value),
       exec: async (command, args) => {
         calls.push([command, args]);
+        if (args[0] === "-c" && (command === "python3" || command === "python")) throw new Error("Python unavailable");
         if (command === "/usr/bin/tail" || args.at(-1).includes("Get-Content")) {
           return { code: 0, stdout: "Collecting yt-dlp\n\x1b[2KDownloading yt_dlp.whl (3.3 MB)\r" };
         }
@@ -252,6 +253,12 @@ async function testLinuxAndWindowsInstallProgress() {
       },
     });
     const music = new Music();
+    if (platform === "linux") {
+      await music.checkDeps();
+      assert.equal(music.showGuide, true);
+      assert.equal(music.depStatus.has_python, false);
+      calls.length = 0;
+    }
     music.depStatus = { has_player: false, has_ytdlp: false };
     music.checkDeps = async () => ({ has_player: true, has_ytdlp: true });
     const cx = { notify() {}, task: null, spawn(callback) { this.task = callback(this); } };
@@ -260,7 +267,8 @@ async function testLinuxAndWindowsInstallProgress() {
     assert.match(values.get(setupKey).msg, /Installing ffmpeg, yt-dlp/);
     if (platform === "windows") {
       assert.equal(command, "powershell.exe");
-      assert.match(args.at(-1), /'ffmpeg', 'yt-dlp'/);
+      assert.match(args.at(-1), /'Gyan\.FFmpeg'/);
+      assert.match(args.at(-1), /'yt-dlp\.yt-dlp'/);
       assert.match(args.at(-1), /Test''s App/);
     } else {
       assert.equal(command, "/bin/sh");
@@ -403,6 +411,7 @@ async function testWindowsSetupRecovery() {
   const track = "https://stream.example.com/live.mp3";
   let installed = false;
   let hasPlayer = false;
+  let checkWorks = true;
   let playWorks = false;
   let terminalCommand;
   const installedPackages = [];
@@ -419,6 +428,7 @@ async function testWindowsSetupRecovery() {
     shared: (key) => values.get(key),
     setShared: (key, value) => values.set(key, value),
     settings: () => ({ wsl: "Ubuntu" }),
+    readTextFile: async () => readFileSync(new URL("../mods/company-music/find-python.ps1", import.meta.url), "utf8"),
     exec: async (bin, args, options) => {
       assert.strictEqual(options.on, null);
       if (bin === "powershell.exe") {
@@ -431,16 +441,19 @@ async function testWindowsSetupRecovery() {
           return { code: 0 };
         }
         if (script.includes("Remove-Item")) return { code: 0 };
-        const packages = script.match(/foreach \(\$target in @\((.*?)\)\)/)[1];
+        const packages = Array.from(script.matchAll(/\$wingetArgs \+ @\('([^']+)'/g), ([, name]) => name);
+        assert.ok(packages.length);
         installedPackages.push(packages);
-        if (packages.includes("'python'")) {
-          assert.match(script, /Invoke-Installer 'winget' \(\$wingetArgs \+ 'Python\.Python\.3\.13' \+ @\('--scope', 'user'\)\)/);
+        if (packages.includes("Python.Python.3.13")) {
+          assert.match(script, /\$wingetArgs \+ @\('Python\.Python\.3\.13', '--scope', 'user'\)/);
           installed = true;
         }
-        hasPlayer = true;
+        if (packages.includes("Gyan.FFmpeg")) hasPlayer = true;
         return { code: 0 };
       }
       if (bin !== python || !installed) throw new Error("Executable missing from inherited PATH");
+      if (args[0] === "-c") return { code: 0 };
+      if (args[1] === "check" && !checkWorks) return { code: 1, stdout: "" };
       const status = args[1] === "check"
         ? { status: "ok", platform: "win32", has_player: hasPlayer, has_ytdlp: hasPlayer }
         : playWorks ? { status: "playing", url: track, playing: true, history: [] } : null;
@@ -478,7 +491,7 @@ async function testWindowsSetupRecovery() {
   click("⚡ Auto-Install (winget)");
   await cx.task;
   assert.equal(installed, true);
-  assert.deepEqual(installedPackages, ["'python', 'ffmpeg', 'yt-dlp'"]);
+  assert.deepEqual(installedPackages, [["Python.Python.3.13"], ["Gyan.FFmpeg", "yt-dlp.yt-dlp"]]);
   assert.equal(music.depStatus.has_python, true);
   assert.equal(music.showGuide, false);
   assert.equal(music.installing, false);
@@ -509,7 +522,16 @@ async function testWindowsSetupRecovery() {
   assert.doesNotMatch(terminalCommand, /Python\.Python/);
   click("⚡ Auto-Install (winget)");
   await cx.task;
-  assert.deepEqual(installedPackages, ["'python', 'ffmpeg', 'yt-dlp'", "'ffmpeg', 'yt-dlp'"]);
+  assert.deepEqual(installedPackages.at(-1), ["Gyan.FFmpeg", "yt-dlp.yt-dlp"]);
+
+  checkWorks = false;
+  await music.checkDeps(cx);
+  assert.equal(music.depStatus.has_python, true);
+  assert.equal(music.depStatus.has_player, null);
+  click("⚡ Auto-Install (winget)");
+  await cx.task;
+  assert.match(music.installMsg, /Python is available, but MusicBox could not check/);
+  assert.equal(installedPackages.length, 3);
 
   installed = false;
   await music.play(track, null, cx);

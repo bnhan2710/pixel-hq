@@ -11,57 +11,61 @@ const SEARCH_STATE_KEY = "pixel-hq.music-search";
 const SEARCH_LIMIT = 8;
 const INSTALL_TIMEOUT = 600000;
 const INSTALL_EXIT_MARKER = "PIXEL_HQ_INSTALL_EXIT=";
-const INSTALLER_NAMES = { macos: "Homebrew", linux: "pip / system packages", windows: "pip / WinGet" };
-const WINDOWS_PYTHON_ID = "Python.Python.3.13";
-const WINDOWS_PYTHON_INSTALL = `winget install --exact --id ${WINDOWS_PYTHON_ID} --scope user`;
-const WINDOWS_FFMPEG_INSTALL = "winget install --exact --id Gyan.FFmpeg";
-const WINDOWS_YTDLP_INSTALL = "winget install --exact --id yt-dlp.yt-dlp";
+const INSTALLER_NAMES = { macos: "Homebrew", linux: "system package manager", windows: "WinGet" };
+const DEPENDENCIES = { python: "has_python", ffmpeg: "has_player", "yt-dlp": "has_ytdlp" };
+const WINDOWS_PACKAGES = {
+  python: ["Python.Python.3.13", "--scope", "user"],
+  ffmpeg: ["Gyan.FFmpeg"],
+  "yt-dlp": ["yt-dlp.yt-dlp"]
+};
 const PLAYER_START_ERROR = "Could not start audio player. Verify Python, ffplay or mpv is installed.";
-const LINUX_INSTALL = `
-export PIP_NO_INPUT=1 PYTHONUNBUFFERED=1
+const CHECK_ERROR = "Python is available, but MusicBox could not check the audio engine. Click Re-check.";
+const LINUX_INSTALL = String.raw`
+as_root() {
+  if [ "$(id -u)" -eq 0 ]; then "$@"
+  elif [ "$PIXEL_HQ_INTERACTIVE" = 1 ]; then sudo "$@"
+  else sudo -n "$@"
+  fi
+}
+manager=
+for candidate in apt-get dnf pacman; do
+  if command -v "$candidate" >/dev/null; then
+    manager=$candidate
+    break
+  fi
+done
+if [ -z "$manager" ]; then
+  printf 'No supported package manager found. Install the dependencies with your distribution package manager.\n'
+  exit 1
+fi
 install_system() {
   package=$1
-  if command -v apt-get >/dev/null && {
-    printf 'Installing %s with APT\\n' "$package"
-    { [ "$package" != ffmpeg ] || sudo -n apt-get update; } &&
-      sudo -n apt-get install -y "$package"
-  }; then
-    return 0
-  fi
-  if command -v dnf >/dev/null && {
-    printf 'Installing %s with DNF\\n' "$package"
-    sudo -n dnf install -y "$package"
-  }; then
-    return 0
-  fi
-  if command -v pacman >/dev/null; then
-    printf 'Installing %s with Pacman\\n' "$package"
-    sudo -n pacman -S --noconfirm "$package"
-    return $?
-  fi
-  return 1
-}
-install_ytdlp() {
-  for python in python3 python; do
-    command -v "$python" >/dev/null || continue
-    printf 'Installing yt-dlp with %s -m pip\\n' "$python"
-    "$python" -m pip install --upgrade yt-dlp && return 0
-  done
-  for pip in pip3 pip; do
-    command -v "$pip" >/dev/null || continue
-    printf 'Installing yt-dlp with %s\\n' "$pip"
-    "$pip" install --upgrade yt-dlp && return 0
-  done
-  install_system yt-dlp
-}
-status=0
-for target do
-  case "$target" in
-    ffmpeg) install_system ffmpeg || status=$? ;;
-    yt-dlp) install_ytdlp || status=$? ;;
+  case "$manager:$package" in
+    apt-get:python|dnf:python) package=python3 ;;
+    dnf:ffmpeg) package=mpv ;;
   esac
+  printf 'Installing %s with %s\n' "$package" "$manager"
+  case "$manager" in
+    apt-get) as_root apt-get install -y "$package" ;;
+    dnf) as_root dnf install -y "$package" ;;
+    pacman) as_root pacman -S --needed --noconfirm "$package" ;;
+  esac
+}
+if [ "$manager" = apt-get ]; then as_root apt-get update || exit $?; fi
+status=0
+for package do
+  install_system "$package" || status=$?
 done
 exit "$status"`;
+
+function missingPackages(deps) {
+  if (deps?.has_python === false) return ["python"];
+  return Object.keys(DEPENDENCIES).filter((name) => deps?.[DEPENDENCIES[name]] === false);
+}
+
+function wingetCommand(name) {
+  return `winget install --exact --id ${WINDOWS_PACKAGES[name].join(" ")}`;
+}
 
 function powerShellArgs(script) {
   return ["-NoProfile", "-NonInteractive", "-Command", script];
@@ -72,12 +76,13 @@ function powerShellString(value) {
 }
 
 function windowsInstallScript(logPath, packages) {
-  const targets = packages.map(powerShellString).join(", ");
+  const commands = packages.map((name) => {
+    const target = WINDOWS_PACKAGES[name].map(powerShellString).join(", ");
+    return `  $code = Invoke-Installer 'winget' ($wingetArgs + @(${target}))\n  if ($code -ne 0) { $status = $code }`;
+  }).join("\n");
   return `
 $log = [System.IO.StreamWriter]::new(${powerShellString(logPath)}, $false, [System.Text.UTF8Encoding]::new($false))
 $log.AutoFlush = $true
-$env:PIP_NO_INPUT = '1'
-$env:PYTHONUNBUFFERED = '1'
 $wingetArgs = @('install', '--exact', '--accept-package-agreements', '--accept-source-agreements', '--disable-interactivity', '--id')
 function Invoke-Installer($command, [string[]]$arguments) {
   if (-not (Get-Command $command -CommandType Application -ErrorAction SilentlyContinue)) {
@@ -91,28 +96,9 @@ function Invoke-Installer($command, [string[]]$arguments) {
   }
   return $LASTEXITCODE
 }
-function Install-YtDlp {
-  foreach ($python in @('python', 'py', 'python3')) {
-    if ((Invoke-Installer $python @('-m', 'pip', 'install', '--upgrade', 'yt-dlp')) -eq 0) { return 0 }
-  }
-  foreach ($pip in @('pip', 'pip3')) {
-    if ((Invoke-Installer $pip @('install', '--upgrade', 'yt-dlp')) -eq 0) { return 0 }
-  }
-  return (Invoke-Installer 'winget' ($wingetArgs + 'yt-dlp.yt-dlp'))
-}
 $status = 0
 try {
-  foreach ($target in @(${targets})) {
-    if ($target -eq 'python') {
-      $code = Invoke-Installer 'winget' ($wingetArgs + '${WINDOWS_PYTHON_ID}' + @('--scope', 'user'))
-      $env:Path = [Environment]::GetEnvironmentVariable('Path', 'User') + ';' + $env:Path
-    } elseif ($target -eq 'ffmpeg') {
-      $code = Invoke-Installer 'winget' ($wingetArgs + 'Gyan.FFmpeg')
-    } else {
-      $code = Install-YtDlp
-    }
-    if ($code -ne 0) { $status = $code }
-  }
+${commands}
 } catch {
   $log.WriteLine([string]$_)
   $status = 1
@@ -190,42 +176,30 @@ async function syncSettingsVisibility(disabled) {
 let detectedPythonBin = null;
 
 async function windowsPythonPaths() {
-  const script = String.raw`
-[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)
-$keys = @(
-  'HKCU:\Software\Python\PythonCore\*\InstallPath',
-  'HKLM:\Software\Python\PythonCore\*\InstallPath',
-  'HKLM:\Software\WOW6432Node\Python\PythonCore\*\InstallPath'
-)
-Get-Item -Path $keys -ErrorAction SilentlyContinue | ForEach-Object {
-  $exe = $_.GetValue('ExecutablePath')
-  $dir = $_.GetValue('')
-  if (-not $exe -and $dir) { $exe = Join-Path $dir 'python.exe' }
-  if ($exe -and (Test-Path -LiteralPath $exe -PathType Leaf)) { $exe }
-} | Select-Object -Unique
-exit 0`;
+  const script = await readTextFile(`${appHome()}/mods/company-music/find-python.ps1`).catch(() => null);
+  if (!script) return [];
   const result = await exec("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", script], { on: null, timeout: 4000 }).catch(() => null);
   return result?.stdout?.trim().split(/\r?\n/).filter(Boolean) ?? [];
 }
 
-async function probePython(candidates, script) {
+async function probePython(candidates) {
   for (const bin of candidates) {
-    const result = await exec(bin, [script, "check"], { on: null, timeout: 4000 }).catch(() => null);
-    if (result?.stdout?.includes('"status"')) return bin;
+    const result = await exec(bin, ["-c", "import sys; sys.exit(0 if sys.version_info >= (3, 7) else 1)"], { on: null, timeout: 4000 }).catch(() => null);
+    if (result?.code === 0) return bin;
   }
   return null;
 }
 
 async function getPythonBin() {
   if (detectedPythonBin) return detectedPythonBin;
-  const script = `${appHome()}/mods/company-music/player.py`;
-  const isWin = window()?.platform === "windows" || appHome().includes(":") || appHome().includes("\\");
-  const isMac = window()?.platform === "macos";
+  const platform = window()?.platform;
+  const isWin = platform ? platform === "windows" : /^[A-Z]:[\\/]|^\\\\/i.test(appHome());
+  const isMac = platform === "macos";
   const candidates = isWin ? ["python", "py", "python3"] : ["python3", "python"];
   if (isMac) candidates.unshift("/opt/homebrew/bin/python3", "/usr/local/bin/python3");
-  detectedPythonBin = await probePython(candidates, script);
+  detectedPythonBin = await probePython(candidates);
   if (!detectedPythonBin && isWin) {
-    detectedPythonBin = await probePython(await windowsPythonPaths(), script);
+    detectedPythonBin = await probePython(await windowsPythonPaths());
   }
   return detectedPythonBin;
 }
@@ -432,10 +406,11 @@ export default class CompanyMusic extends View {
     const setup = {
       installing: true,
       platform,
+      packages,
       msg: `Installing ${packages.join(", ")} via ${INSTALLER_NAMES[platform]}...`,
       startedAt,
       expiresAt: startedAt + INSTALL_TIMEOUT + 15000,
-      logPath: `${appHome()}/.music-install-${startedAt}.log`,
+      logPath: `${appHome()}/.music-install-${startedAt}-${packages.join("-")}.log`,
       ytDlpOnly
     };
     this.installMsg = null;
@@ -480,19 +455,26 @@ shift
       expiresAt: Date.now() + 25000,
       msg: setup.ytDlpOnly ? "Verifying yt-dlp installation..." : "Verifying audio dependencies..."
     });
+    let continueSetup = false;
     try {
       const deps = await this.checkDeps(cx);
       if (shared(SETUP_KEY)?.logPath !== setup.logPath) return;
+      const packages = setup.packages ?? (setup.ytDlpOnly ? ["yt-dlp"] : ["ffmpeg", "yt-dlp"]);
+      const installed = deps && packages.every((name) => deps[DEPENDENCIES[name]] === true);
       if (setup.ytDlpOnly && deps?.has_ytdlp) {
         this.finishYtDlpInstall(cx);
-      } else if (!deps?.has_player || !deps?.has_ytdlp) {
-        const message = exitCode === null
+      } else if (!installed) {
+        let message = exitCode === null
           ? "Homebrew was not found. Install Homebrew, then click Re-check."
           : exitCode === 0
-            ? "Some dependencies are missing. See the Terminal commands below."
+            ? "The requested dependencies could not be verified. Click Re-check after manual setup."
             : "Automatic installation failed. Use the setup guide to install manually.";
+        if (deps?.has_python && deps.has_player === null) message = CHECK_ERROR;
         this.installMsg = message;
         if (setup.ytDlpOnly) this.error = `Could not install yt-dlp. ${message}`;
+        else this.showGuide = true;
+      } else {
+        continueSetup = packages.includes("python") && missingPackages(deps).length > 0;
       }
     } finally {
       if (shared(SETUP_KEY)?.logPath === setup.logPath) {
@@ -501,6 +483,7 @@ shift
         cx.notify();
       }
     }
+    if (continueSetup) await this.runAutoInstall(setup.platform, cx);
   }
 
   async syncStatus(cx) {
@@ -519,21 +502,21 @@ shift
 
   async checkDeps(cx) {
     detectedPythonBin = null;
-    const res = await runPlayer(["check"], 4000);
-    if (!res) {
-      const platform = this.platform();
-      if (platform === "windows" || platform === "macos") {
-        this.depStatus = { platform: platform === "windows" ? "win32" : "darwin", has_python: false, has_player: false, has_ytdlp: false };
-        this.showGuide = true;
-        if (cx) cx.notify();
-      }
-      return;
+    const python = await getPythonBin();
+    const res = python ? await runPlayer(["check"], 4000) : null;
+    if (res?.status !== "ok" || typeof res.has_player !== "boolean" || typeof res.has_ytdlp !== "boolean") {
+      this.depStatus = { has_python: Boolean(python), has_player: null, has_ytdlp: null };
+      this.showGuide = true;
+      if (python) this.installMsg = CHECK_ERROR;
+      if (cx) cx.notify();
+      return this.depStatus;
     }
-    const restoredPlayer = res.has_player && this.depStatus?.has_player === false;
+    const restoredPlayer = res.has_player && this.depStatus && this.depStatus.has_player !== true;
     this.depStatus = { ...res, has_python: true };
     this.showGuide = !res.has_player;
+    if (this.installMsg === CHECK_ERROR) this.installMsg = null;
     const setup = shared(SETUP_KEY);
-    if (res.has_player && this.platform() === "windows" && (restoredPlayer || setup?.verifying)) {
+    if (res.has_player && (restoredPlayer || setup?.verifying)) {
       if (this.error === PLAYER_START_ERROR) this.error = null;
       const music = shared("pixel-hq.music");
       if (music?.status === "error" && music.error === PLAYER_START_ERROR) {
@@ -571,29 +554,35 @@ shift
       return;
     }
 
-    this.installMsg = "Opened terminal window. Run the command and click Re-check!";
-    if (cx) cx.notify();
+    const packages = missingPackages(this.depStatus);
+    let result;
 
     if (targetOs === "windows") {
-      const commands = [WINDOWS_FFMPEG_INSTALL, WINDOWS_YTDLP_INSTALL];
-      if (!this.depStatus?.has_python) commands.unshift(WINDOWS_PYTHON_INSTALL);
-      const command = commands.join("; ");
-      const script = `Start-Process -FilePath (Join-Path $PSHOME 'powershell.exe') -ArgumentList '-NoProfile', '-NoExit', '-Command', ${powerShellString(command)} -ErrorAction Stop`;
-      const result = await exec("powershell.exe", powerShellArgs(script), { on: null }).catch(() => null);
-      if (result?.code !== 0) {
-        this.installMsg = "Could not open PowerShell. Run the commands below in PowerShell.";
-        if (cx) cx.notify();
-      }
+      const command = packages.map(wingetCommand).join("; ");
+      const args = command ? `'-NoProfile', '-NoExit', '-Command', ${powerShellString(command)}` : "'-NoProfile', '-NoExit'";
+      const script = `Start-Process -FilePath (Join-Path $PSHOME 'powershell.exe') -ArgumentList ${args} -ErrorAction Stop`;
+      result = await exec("powershell.exe", powerShellArgs(script), { on: null }).catch(() => null);
     } else if (targetOs === "macos") {
-      const brew = await findHomebrew();
-      const result = brew && await exec("osascript", ["-e", `tell application "Terminal" to do script "${brew} install python ffmpeg yt-dlp"`]).catch(() => null);
-      if (result?.code !== 0) {
-        this.installMsg = "Could not open Terminal for setup. Run the commands below in Terminal.";
-        if (cx) cx.notify();
-      }
+      const brew = packages.length ? await findHomebrew() : null;
+      const command = brew ? `${brew} install ${packages.join(" ")}` : "";
+      result = await exec("osascript", ["-e", `tell application "Terminal" to do script "${command}"`]).catch(() => null);
     } else if (targetOs === "linux") {
-      await exec("sh", ["-c", 'x-terminal-emulator -e "sudo apt-get install -y ffmpeg yt-dlp" || gnome-terminal -- bash -c "sudo apt-get install -y ffmpeg yt-dlp; exec bash" || xterm -e "sudo apt-get install -y ffmpeg yt-dlp"']).catch(() => null);
+      const interactive = String.raw`installer=$1
+shift
+PIXEL_HQ_INTERACTIVE=1 /bin/sh -c "$installer" pixel-hq-linux-install "$@"
+printf '\nPress Enter to close this window.\n'
+read -r input`;
+      const shell = packages.length ? ["/bin/sh", "-c", interactive, "pixel-hq-linux-setup", LINUX_INSTALL, ...packages] : ["/bin/sh", "-i"];
+      const launch = `if command -v x-terminal-emulator >/dev/null; then x-terminal-emulator -e "$@" >/dev/null 2>&1 &
+elif command -v gnome-terminal >/dev/null; then gnome-terminal -- "$@" >/dev/null 2>&1 &
+elif command -v xterm >/dev/null; then xterm -e "$@" >/dev/null 2>&1 &
+else exit 1; fi`;
+      result = await exec("/bin/sh", ["-c", launch, "pixel-hq-terminal", ...shell]).catch(() => null);
     }
+    this.installMsg = result?.code === 0
+      ? "Terminal opened. When setup finishes, click Re-check."
+      : "Could not open a terminal. Run the commands below manually.";
+    if (cx) cx.notify();
   }
 
   async installYtDlpOnly(cx) {
@@ -703,7 +692,7 @@ shift
   platform() {
     const platform = window()?.platform;
     if (platform) return platform;
-    if (this.depStatus?.platform === "win32" || appHome().includes(":") || appHome().includes("\\")) return "windows";
+    if (this.depStatus?.platform === "win32" || /^[A-Z]:[\\/]|^\\\\/i.test(appHome())) return "windows";
     return this.depStatus?.platform === "darwin" ? "macos" : "linux";
   }
 
@@ -719,14 +708,13 @@ shift
     if (!this.depStatus) await this.checkDeps(cx);
     if (this.installing) return;
 
-    const packages = [];
-    if ((targetOs === "macos" || targetOs === "windows") && this.depStatus?.has_python === false) packages.push("python");
-    if (!this.depStatus?.has_player) packages.push("ffmpeg");
-    if (!this.depStatus?.has_ytdlp) packages.push("yt-dlp");
+    const packages = missingPackages(this.depStatus);
     if (packages.length) {
       await this.installDependencies(targetOs, packages, false, cx);
     } else {
-      this.installMsg = "Python, the audio player, and yt-dlp are already available.";
+      this.installMsg = this.depStatus?.has_player === null
+        ? CHECK_ERROR
+        : "Python, the audio player, and yt-dlp are already available.";
       cx.notify();
     }
   }
@@ -799,7 +787,7 @@ shift
           source: "direct",
           history: this.history && this.history.length > 0 ? this.history : (curMusic.history || [])
         });
-        if (this.platform() === "windows" && this.depStatus?.has_player !== false) {
+        if (this.depStatus?.has_player !== false && this.depStatus?.has_python !== false) {
           await this.checkDeps(cx);
         }
       }
@@ -940,7 +928,7 @@ shift
     const detectedPlatform = this.platform();
     const isCurrentOsTab = this.guideTab === detectedPlatform;
 
-    const pmLabel = isWindows ? "winget" : isMac ? "brew" : "apt";
+    const pmLabel = isWindows ? "winget" : isMac ? "brew" : "package manager";
 
     const setup = shared(SETUP_KEY);
     const isInstalling = Boolean(setup?.installing);
@@ -1106,7 +1094,7 @@ shift
                 this.guideTab = "linux";
                 cx.notify();
               })
-              .child("Linux (apt / dnf)")
+              .child("Linux")
           )
       )
       .child(
@@ -1125,8 +1113,8 @@ shift
                   .gap(4)
                   .child(div().font_bold().text_size(11.5).text_color("#89b4fa").child("1. Required: Audio Engine (Direct Streams & Radio)"))
                   .child(div().text_size(10.5).text_color(t.muted).child("Install Python and FFmpeg (includes ffplay) with WinGet:"))
-                  .child(cmdBox(WINDOWS_PYTHON_INSTALL))
-                  .child(cmdBox(WINDOWS_FFMPEG_INSTALL))
+                  .child(cmdBox(wingetCommand("python")))
+                  .child(cmdBox(wingetCommand("ffmpeg")))
                   .child(div().text_size(9.5).text_color(t.dim).child("Or with Chocolatey: choco install ffmpeg · Or Scoop: scoop install ffmpeg"))
               )
               .child(
@@ -1134,7 +1122,7 @@ shift
                   .gap(4)
                   .child(div().font_bold().text_size(11.5).text_color("#cba6f7").child("2. Optional: Extractor (YouTube & SoundCloud)"))
                   .child(div().text_size(10.5).text_color(t.muted).child("yt-dlp is required only for extracting YouTube and SoundCloud streams:"))
-                  .child(cmdBox(WINDOWS_YTDLP_INSTALL))
+                  .child(cmdBox(wingetCommand("yt-dlp")))
               )
           )
           .when(isMac, (el) =>
@@ -1160,16 +1148,15 @@ shift
                 v_flex()
                   .gap(4)
                   .child(div().font_bold().text_size(11.5).text_color("#a6e3a1").child("1. Required: Audio Engine (Direct Streams & Radio)"))
-                  .child(div().text_size(10.5).text_color(t.muted).child("Install FFmpeg via your system package manager:"))
-                  .child(cmdBox("sudo apt install ffmpeg"))
-                  .child(div().text_size(9.5).text_color(t.dim).child("Fedora: sudo dnf install ffmpeg · Arch: sudo pacman -S ffmpeg"))
+                  .child(cmdBox("sudo apt install python3 ffmpeg"))
+                  .child(cmdBox("sudo dnf install python3 mpv"))
+                  .child(cmdBox("sudo pacman -S python ffmpeg"))
               )
               .child(
                 v_flex()
                   .gap(4)
                   .child(div().font_bold().text_size(11.5).text_color("#89b4fa").child("2. Optional: Extractor (YouTube & SoundCloud)"))
-                  .child(div().text_size(10.5).text_color(t.muted).child("Install yt-dlp via pip or package manager:"))
-                  .child(cmdBox("pip install yt-dlp"))
+                  .child(div().text_size(10.5).text_color(t.muted).child("Install yt-dlp with your distribution's package manager."))
               )
           )
       )
@@ -1516,7 +1503,7 @@ shift
     const isStalePlayerError = Boolean(this.depStatus?.has_player && rawError && rawError.includes("Neither ffplay nor mpv"));
     const isStaleYtDlpError = Boolean(this.depStatus?.has_ytdlp && rawError && rawError.includes("yt-dlp"));
     const activeError = this.volumeError || ((isStalePlayerError || isStaleYtDlpError) ? null : rawError);
-    const needsSetupGuide = missingPlayer || (activeError === PLAYER_START_ERROR && this.platform() === "windows");
+    const needsSetupGuide = missingPlayer || activeError === PLAYER_START_ERROR;
     const isMusicHidden = isMusicBoxHidden();
     const inputVal = this.urlInput?.value?.()?.trim() || "";
     const isUrlInput = Boolean(normalizePlayableUrl(inputVal));

@@ -3,10 +3,12 @@ const fs = require("node:fs");
 const path = require("node:path");
 
 const source = fs.readFileSync(path.join(__dirname, "../mods/company-agents/main.js"), "utf8");
-const start = source.indexOf("const homeDir = ");
-const end = source.indexOf("\nconst CODEX_VITALS_PY", start);
+const helpersSource = fs.readFileSync(path.join(__dirname, "../mods/company-agents/helpers.js"), "utf8");
+const integrationsSource = fs.readFileSync(path.join(__dirname, "../mods/company-agents/integrations.js"), "utf8");
+const start = helpersSource.indexOf("const homeDir = ");
+const end = helpersSource.indexOf("\nexport const CODEX_VITALS_PY", start);
 assert.ok(start >= 0 && end > start, "Program helpers must be present");
-const helpers = source.slice(start, end);
+const helpers = helpersSource.slice(start, end).replace(/^export /gm, "");
 const progOf = new Function(`${helpers}\nreturn progOf;`)();
 let passed = 0;
 let failed = 0;
@@ -160,7 +162,7 @@ test("spaced display name retains AGY quota label", () => {
   const who = new Function("fam", `return ${quotaMatch[1]};`);
   assert.strictEqual(who(progOf({ name: "Antigravity CLI" })), "AGY");
 });
-const busyPatterns = [...source.matchAll(/this\.isBusy\((\/[^/]+\/|[A-Z_]+)\)/g)]
+const busyPatterns = [...(source + "\n" + integrationsSource).matchAll(/(?:this|self)\.isBusy\((\/[^/]+\/|[A-Z_]+)\)/g)]
   .map((match) => match[1]).filter((pattern) => /agy|antigravity|AGY/.test(pattern));
 const busyBody = source.match(/\n  isBusy\(pattern\) \{([\s\S]*?)\n  \}/);
 assert.ok(busyBody, "Busy method must be present");

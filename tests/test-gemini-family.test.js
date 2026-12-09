@@ -2,11 +2,12 @@ const assert = require("node:assert");
 const fs = require("node:fs");
 const path = require("node:path");
 
-const source = fs.readFileSync(path.join(__dirname, "../mods/company-agents/main.js"), "utf8");
-const start = source.indexOf("const homeDir = ");
-const end = source.indexOf("\nconst CODEX_VITALS_PY", start);
+const helpersSource = fs.readFileSync(path.join(__dirname, "../mods/company-agents/helpers.js"), "utf8");
+const start = helpersSource.indexOf("const homeDir = ");
+const end = helpersSource.indexOf("\nexport const CODEX_VITALS_PY", start);
 assert.ok(start >= 0 && end > start, "Program helpers must be present");
-const progOf = new Function(`${source.slice(start, end)}\nreturn progOf;`)();
+const helpers = helpersSource.slice(start, end).replace(/^export /gm, "");
+const progOf = new Function(`${helpers}\nreturn progOf;`)();
 const cases = [
   ["simple command", { argv: ["gemini"] }, "gemini"],
   ["CLI command", { argv: ["gemini-cli"] }, "gemini"],

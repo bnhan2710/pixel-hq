@@ -259,7 +259,7 @@ async function testLinuxAndWindowsInstallProgress() {
     const [command, args] = calls[0];
     assert.match(values.get(setupKey).msg, /Installing ffmpeg, yt-dlp/);
     if (platform === "windows") {
-      assert.equal(command, "powershell");
+      assert.equal(command, "powershell.exe");
       assert.match(args.at(-1), /'ffmpeg', 'yt-dlp'/);
       assert.match(args.at(-1), /Test''s App/);
     } else {
@@ -367,37 +367,162 @@ function testMusicBoxHotkeyAndNotification() {
   console.log("PASS: MusicBox hotkey registration and settings synchronization verified");
 }
 
+function elementStub() {
+  const proxy = new Proxy(
+    { _children: [], _click: null },
+    {
+      get(target, prop) {
+        if (prop in target) return target[prop];
+        if (prop === "when") {
+          return (cond, fn) => {
+            if (cond && typeof fn === "function") fn(proxy);
+            return proxy;
+          };
+        }
+        if (prop === "hover") {
+          return (fn) => {
+            if (typeof fn === "function") fn(proxy);
+            return proxy;
+          };
+        }
+        return (...args) => {
+          if (prop === "child" || prop === "children") target._children.push(...args);
+          if (prop === "on_click") target._click = args[0];
+          return proxy;
+        };
+      },
+    }
+  );
+  return proxy;
+}
+
+async function testWindowsSetupRecovery() {
+  const values = new Map();
+  const userHome = "C:/Users/Test's App";
+  const python = `${userHome}/AppData/Local/Programs/Python/Python313/python.exe`;
+  const track = "https://stream.example.com/live.mp3";
+  let installed = false;
+  let hasPlayer = false;
+  let playWorks = false;
+  let terminalCommand;
+  const installedPackages = [];
+  const context = {
+    View: class {},
+    div: elementStub,
+    svg: elementStub,
+    v_flex: elementStub,
+    h_flex: elementStub,
+    Input: { new: elementStub },
+    theme: () => ({ foreground: "#cdd6f4", dim: "#6c7086" }),
+    appHome: () => `${userHome}/herdr`,
+    window: () => null,
+    shared: (key) => values.get(key),
+    setShared: (key, value) => values.set(key, value),
+    settings: () => ({ wsl: "Ubuntu" }),
+    exec: async (bin, args, options) => {
+      assert.strictEqual(options.on, null);
+      if (bin === "powershell.exe") {
+        const script = args.at(-1);
+        if (script.includes("PythonCore")) {
+          return { code: 0, stdout: installed ? `${python}\r\n` : "" };
+        }
+        if (script.includes("Start-Process")) {
+          terminalCommand = script;
+          return { code: 0 };
+        }
+        if (script.includes("Remove-Item")) return { code: 0 };
+        const packages = script.match(/foreach \(\$target in @\((.*?)\)\)/)[1];
+        installedPackages.push(packages);
+        if (packages.includes("'python'")) {
+          assert.match(script, /Invoke-Installer 'winget' \(\$wingetArgs \+ 'Python\.Python\.3\.13' \+ @\('--scope', 'user'\)\)/);
+          installed = true;
+        }
+        hasPlayer = true;
+        return { code: 0 };
+      }
+      if (bin !== python || !installed) throw new Error("Executable missing from inherited PATH");
+      const status = args[1] === "check"
+        ? { status: "ok", platform: "win32", has_player: hasPlayer, has_ytdlp: hasPlayer }
+        : playWorks ? { status: "playing", url: track, playing: true, history: [] } : null;
+      return { code: status ? 0 : 1, stdout: status ? JSON.stringify(status) : "" };
+    },
+  };
+  const source = readFileSync(new URL("../mods/company-music/main.js", import.meta.url), "utf8");
+  const Music = runInNewContext(source.replace(/^import .+\n/gm, "").replace("export default class", "class") + "\nCompanyMusic", context);
+  const music = new Music();
+  music.guideTab = music.platform();
+  music.searchResults = null;
+  const cx = { notify() {}, task: null, spawn(callback) { this.task = callback(this); } };
+  const findButton = (node, label) => {
+    if (typeof node !== "object" || !node) return;
+    const children = Array.isArray(node) ? node : node._children ?? [];
+    if (node._click && children.includes(label)) return node._click;
+    for (const child of children) {
+      const button = findButton(child, label);
+      if (button) return button;
+    }
+  };
+  const click = (label) => {
+    const button = findButton(music.render(), label);
+    assert.equal(typeof button, "function", `Expected ${label} to be available`);
+    return button(null, cx);
+  };
+
+  await music.checkDeps(cx);
+  assert.equal(music.depStatus.has_python, false);
+  assert.equal(music.showGuide, true);
+  click("Skip →");
+  await music.play(track, null, cx);
+  assert.match(music.error, /Could not start audio player/);
+  click("SETUP GUIDE →");
+  click("⚡ Auto-Install (winget)");
+  await cx.task;
+  assert.equal(installed, true);
+  assert.deepEqual(installedPackages, ["'python', 'ffmpeg', 'yt-dlp'"]);
+  assert.equal(music.depStatus.has_python, true);
+  assert.equal(music.showGuide, false);
+  assert.equal(music.installing, false);
+  assert.equal(values.get("pixel-hq.music").error, null);
+
+  await music.play(track, null, cx);
+  click("SETUP GUIDE →");
+  click("⚡ Auto-Install (winget)");
+  await cx.task;
+  assert.match(music.installMsg, /already available/);
+  click("Skip →");
+  playWorks = true;
+  await music.play(track, null, cx);
+  assert.equal(values.get("pixel-hq.music").playing, true);
+
+  const statusSource = readFileSync(new URL("../mods/company-status/main.js", import.meta.url), "utf8");
+  const resolver = statusSource.slice(statusSource.indexOf("let detectedPythonBin"), statusSource.indexOf("function formatTime"));
+  const runPlayer = runInNewContext(resolver + "\nrunPlayer", { ...context });
+  assert.equal((await runPlayer(["status"])).playing, true);
+
+  hasPlayer = false;
+  await music.checkDeps(cx);
+  assert.equal(music.depStatus.has_python, true);
+  assert.equal(music.showGuide, true);
+  await click("🖥️ Open PowerShell");
+  assert.match(terminalCommand, /powershell\.exe.*-NoProfile/);
+  assert.match(terminalCommand, /Gyan\.FFmpeg/);
+  assert.doesNotMatch(terminalCommand, /Python\.Python/);
+  click("⚡ Auto-Install (winget)");
+  await cx.task;
+  assert.deepEqual(installedPackages, ["'python', 'ffmpeg', 'yt-dlp'", "'ffmpeg', 'yt-dlp'"]);
+
+  installed = false;
+  await music.play(track, null, cx);
+  assert.equal(music.depStatus.has_python, false);
+  assert.equal(music.showGuide, true);
+  console.log("PASS: Windows MusicBox discovers and uses Windows Python with a WSL terminal, and installs only missing dependencies");
+}
+
 async function testMusicBoxSearchFlow() {
   const source = readFileSync(new URL("../mods/company-music/main.js", import.meta.url), "utf8");
   const values = new Map();
   const timers = [];
   const played = [];
-  const elementStub = () => {
-    const proxy = new Proxy(
-      { _children: [] },
-      {
-        get(target, prop) {
-          if (prop === "when") {
-            return (cond, fn) => {
-              if (cond && typeof fn === "function") fn(proxy);
-              return proxy;
-            };
-          }
-          if (prop === "hover") {
-            return (fn) => {
-              if (typeof fn === "function") fn(proxy);
-              return proxy;
-            };
-          }
-          return (...args) => {
-            if (prop === "child" || prop === "children") target._children.push(...args);
-            return proxy;
-          };
-        },
-      }
-    );
-    return proxy;
-  };
   let resolvers = [];
   const context = {
     View: class {},
@@ -566,6 +691,7 @@ testPauseAndResumeTransitions();
 await testBinaryResolutionCaching();
 await testMacAutoInstall();
 await testLinuxAndWindowsInstallProgress();
+await testWindowsSetupRecovery();
 testMusicBoxDisableToggle();
 testMusicBoxHotkeyAndNotification();
 await testMusicBoxSearchFlow();

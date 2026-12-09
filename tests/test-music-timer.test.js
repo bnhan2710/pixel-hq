@@ -885,6 +885,7 @@ async function testWindowsSetupRecovery() {
   recoveredPlayer = null;
   assert.match(readFileSync(new URL("../mods/company-music/find-python.ps1", import.meta.url), "utf8"), /Programs\\Python/);
   assert.ok(source.includes("windowsAbsolutePythonPaths"), "music mod must probe absolute Python paths without PowerShell");
+  assert.match(readFileSync(new URL("../mods/company-music/main.js", import.meta.url), "utf8"), /from "\.\/setup\.js";/, "main.js must import the setup-flow helpers it delegates to");
   await music.checkDeps(cx);
   assert.equal(music.depStatus.has_winget, false);
   click("⚡ Auto-Install (direct download)");

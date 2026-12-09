@@ -14,6 +14,11 @@ import {
 import { MONO, box, formatTime } from "./ui.js";
 import { SEARCH_SOURCE_KEY, SEARCH_STATE_KEY, SEARCH_LIMIT, normalizePlayableUrl, PRESETS, renderSearchResults } from "./search.js";
 import { renderSetupGuide } from "./guide.js";
+import {
+  renderInstallProgress, pollSetup, removeInstallLog, installDependencies,
+  finishInstall, showInstallSuccess, checkDeps, runSetupCheck,
+  openTerminal, installYtDlpOnly, finishYtDlpInstall,
+} from "./setup.js";
 
 const VOLUME_KEY = "pixel-hq.music.volume";
 const VOLUME_STEP = 10;

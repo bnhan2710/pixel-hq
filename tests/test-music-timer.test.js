@@ -109,7 +109,7 @@ async function testBinaryResolutionCaching() {
         appHome: () => "/Users/test/.config/herdr-app",
         window: () => ({ platform: "macos" }),
         exec: async (bin, args) => {
-          calls.push([bin, args.at(-1)]);
+          calls.push([bin, args[0] === "-c" ? "probe" : args.at(-1)]);
           if (!available.has(bin)) throw new Error("Executable missing");
           if (args[0] === "--version") return { code: 0 };
           return { code: 0, stdout: '{"status":"ok"}' };
@@ -117,7 +117,7 @@ async function testBinaryResolutionCaching() {
       };
       const runPlayer = runInNewContext(resolver + "\nrunPlayer", context);
       assert.equal(await runPlayer(["next"]), null);
-      assert.ok(calls.every(([, action]) => action === "check"));
+      assert.ok(calls.every(([, action]) => action === "probe"));
       const python = `${homebrew}/python3`;
       available.add(python);
       assert.equal((await runPlayer(["next"])).status, "ok");
@@ -145,6 +145,7 @@ async function testMacAutoInstall() {
   const timers = [];
   let brewOutput = "";
   let brewExitCode = 0;
+  let brewAvailable = true;
   let dependenciesReady = false;
   let finishInstall;
   const installResult = new Promise((resolve) => { finishInstall = resolve; });
@@ -155,7 +156,7 @@ async function testMacAutoInstall() {
     shared: (key) => values.get(key),
     setShared: (key, value) => values.set(key, value),
     exec: async (bin, args) => {
-      if (bin === "/opt/homebrew/bin/brew") return { code: 0 };
+      if (bin === "/opt/homebrew/bin/brew" && brewAvailable) return { code: 0 };
       if (bin === "/bin/sh") {
         assert.deepEqual(Array.from(args.slice(4, 6)), ["/opt/homebrew/bin/brew", "install"]);
         assert.ok(args[1].includes('} > "$log" 2>&1'));
@@ -188,7 +189,7 @@ async function testMacAutoInstall() {
   assert.equal(music.showGuide, true);
   const install = music.runAutoInstall("macos", cx);
   await new Promise(setImmediate);
-  assert.deepEqual(installed, ["python", "ffmpeg", "yt-dlp"]);
+  assert.deepEqual(installed, ["python"]);
 
   const reopened = new Music();
   brewOutput = "==> Fetching downloads for: yt-dlp\n==> Downloading Deno\r==> Pouring deno\n";
@@ -212,7 +213,7 @@ async function testMacAutoInstall() {
   music.urlInput = { value: () => url };
   values.set("pixel-hq.music", { url, playing: true });
   await music.installYtDlpOnly(cx);
-  assert.deepEqual(installed, ["python", "ffmpeg", "yt-dlp", "yt-dlp"]);
+  assert.deepEqual(installed, ["python", "yt-dlp"]);
   assert.equal(music.installing, false);
   assert.equal(music.installSuccess, "yt-dlp installed successfully!");
   assert.deepEqual(timers, [4000]);
@@ -222,6 +223,11 @@ async function testMacAutoInstall() {
   await music.installYtDlpOnly(cx);
   assert.equal(music.installing, false);
   assert.match(music.error, /Automatic installation failed/);
+  brewAvailable = false;
+  await music.runAutoInstall("macos", cx);
+  assert.equal(music.installing, false);
+  assert.match(music.installMsg, /Homebrew was not found/);
+  assert.deepEqual(installed, ["python", "yt-dlp", "yt-dlp"]);
   console.log("PASS: macOS setup reports Homebrew progress, recovers after reopening, and clears the banner without replaying active audio");
 }
 
@@ -243,6 +249,7 @@ async function testLinuxAndWindowsInstallProgress() {
       setShared: (key, value) => values.set(key, value),
       exec: async (command, args) => {
         calls.push([command, args]);
+        if (args[0] === "-c" && (command === "python3" || command === "python")) throw new Error("Python unavailable");
         if (command === "/usr/bin/tail" || args.at(-1).includes("Get-Content")) {
           return { code: 0, stdout: "Collecting yt-dlp\n\x1b[2KDownloading yt_dlp.whl (3.3 MB)\r" };
         }
@@ -252,15 +259,23 @@ async function testLinuxAndWindowsInstallProgress() {
       },
     });
     const music = new Music();
-    music.depStatus = { has_player: false, has_ytdlp: false };
-    music.checkDeps = async () => ({ has_player: true, has_ytdlp: true });
+    if (platform === "linux") {
+      await music.checkDeps();
+      assert.equal(music.showGuide, true);
+      assert.equal(music.depStatus.has_python, false);
+      calls.length = 0;
+    }
+    let dependenciesReady = false;
+    music.checkDeps = async () => ({ has_python: true, has_player: dependenciesReady, has_ytdlp: dependenciesReady });
     const cx = { notify() {}, task: null, spawn(callback) { this.task = callback(this); } };
     const install = music.runAutoInstall(platform, cx);
+    await new Promise(setImmediate);
     const [command, args] = calls[0];
     assert.match(values.get(setupKey).msg, /Installing ffmpeg, yt-dlp/);
     if (platform === "windows") {
-      assert.equal(command, "powershell");
-      assert.match(args.at(-1), /'ffmpeg', 'yt-dlp'/);
+      assert.equal(command, "powershell.exe");
+      assert.match(args.at(-1), /'Gyan\.FFmpeg'/);
+      assert.match(args.at(-1), /'yt-dlp\.yt-dlp'/);
       assert.match(args.at(-1), /Test''s App/);
     } else {
       assert.equal(command, "/bin/sh");
@@ -269,11 +284,96 @@ async function testLinuxAndWindowsInstallProgress() {
     music.pollSetup(cx);
     await cx.task;
     assert.equal(music.installProgress.text, "Downloading yt_dlp.whl (3.3 MB)");
+    dependenciesReady = true;
     release();
     await install;
     assert.equal(music.installing, false);
   }
   console.log("PASS: Linux and Windows share live installer output and clear completed setup");
+}
+
+async function testSetupStageHandoffAndRetry() {
+  const source = readFileSync(new URL("../mods/company-music/main.js", import.meta.url), "utf8");
+  const setupKey = "pixel-hq.music-setup";
+  const values = new Map();
+  const installers = [];
+  const logs = new Map();
+  let hasPython = false;
+  let hasPlayer = false;
+  const Music = runInNewContext(source.replace(/^import .+\n/gm, "").replace("export default class", "class") +
+    "\nCompanyMusic", {
+    View: class {},
+    appHome: () => "/home/test/herdr",
+    window: () => ({ platform: "linux" }),
+    shared: (key) => values.get(key),
+    setShared: (key, value) => values.set(key, value),
+    exec: async (command, args) => {
+      if (command === "python3" && hasPython) {
+        return { code: 0, stdout: JSON.stringify({ status: "ok", has_player: hasPlayer, has_ytdlp: true }) };
+      }
+      if (command === "/bin/sh") {
+        const logPath = args[3];
+        const packages = args.slice(8);
+        return new Promise((finish) => installers.push({ logPath, packages: Array.from(packages), finish }));
+      }
+      if (command === "/usr/bin/tail") return { code: 0, stdout: logs.get(args.at(-1)) || "" };
+      if (command === "/bin/rm") return { code: 0 };
+      throw new Error("Executable missing");
+    },
+  });
+  const music = new Music();
+  const reopened = new Music();
+  const cx = { notify() {}, task: null, spawn(callback) { this.task = callback(this); } };
+  const firstInstall = music.runAutoInstall("linux", cx);
+  const duplicate = reopened.runAutoInstall("linux", cx);
+  await new Promise(setImmediate);
+  await duplicate;
+  assert.deepEqual(installers.map((install) => install.packages), [["python"]]);
+
+  logs.set(installers[0].logPath, "Installing Python\nPIXEL_HQ_INSTALL_EXIT=");
+  reopened.pollSetup(cx);
+  await cx.task;
+  assert.equal(values.get(setupKey)?.logPath, installers[0].logPath);
+  assert.equal(reopened.installProgress.text, "Installing Python");
+
+  hasPython = true;
+  logs.set(installers[0].logPath, "Installed Python\nPIXEL_HQ_INSTALL_EXIT=0\n");
+  reopened.pollSetup(cx);
+  const firstPoll = cx.task;
+  await new Promise(setImmediate);
+  assert.deepEqual(installers.map((install) => install.packages), [["python"], ["ffmpeg"]]);
+
+  installers[0].finish({ code: 0 });
+  await firstInstall;
+  assert.equal(values.get(setupKey)?.logPath, installers[1].logPath);
+  logs.set(installers[1].logPath, "Downloading FFmpeg\n");
+  reopened.pollSetup(cx);
+  assert.notEqual(cx.task, firstPoll, "The reopened view must poll FFmpeg while the second installer is still running");
+  await cx.task;
+  assert.equal(reopened.installProgress.text, "Downloading FFmpeg");
+
+  installers[1].finish({ code: 0 });
+  await firstPoll;
+  assert.equal(reopened.installing, false);
+  assert.match(reopened.installMsg, /could not be verified/);
+  const retry = reopened.runAutoInstall("linux", cx);
+  await new Promise(setImmediate);
+  assert.deepEqual(installers.at(-1).packages, ["ffmpeg"]);
+  hasPlayer = true;
+  installers.at(-1).finish({ code: 0 });
+  await retry;
+  assert.equal(reopened.depStatus.has_player, true);
+  assert.equal(reopened.showGuide, false);
+  reopened.depStatus.has_player = false;
+  await reopened.runAutoInstall("linux", cx);
+  assert.equal(installers.length, 3);
+  assert.match(reopened.installMsg, /already available/);
+
+  values.set(setupKey, { installing: true, startedAt: Date.now() - 6000, expiresAt: Date.now() - 1000, platform: "linux" });
+  reopened.pollSetup(cx);
+  assert.equal(reopened.installing, false);
+  assert.match(reopened.installMsg, /Installation timed out/);
+  console.log("PASS: Duplicate clicks, partial logs, progress after reopening, false success, selective retry, and timeout recovery");
 }
 
 function testMusicBoxDisableToggle() {
@@ -367,37 +467,176 @@ function testMusicBoxHotkeyAndNotification() {
   console.log("PASS: MusicBox hotkey registration and settings synchronization verified");
 }
 
+function elementStub() {
+  const proxy = new Proxy(
+    { _children: [], _click: null },
+    {
+      get(target, prop) {
+        if (prop in target) return target[prop];
+        if (prop === "when") {
+          return (cond, fn) => {
+            if (cond && typeof fn === "function") fn(proxy);
+            return proxy;
+          };
+        }
+        if (prop === "hover") {
+          return (fn) => {
+            if (typeof fn === "function") fn(proxy);
+            return proxy;
+          };
+        }
+        return (...args) => {
+          if (prop === "child" || prop === "children") target._children.push(...args);
+          if (prop === "on_click") target._click = args[0];
+          return proxy;
+        };
+      },
+    }
+  );
+  return proxy;
+}
+
+async function testWindowsSetupRecovery() {
+  const values = new Map();
+  const userHome = "C:/Users/Test's App";
+  const python = `${userHome}/AppData/Local/Programs/Python/Python313/python.exe`;
+  const track = "https://stream.example.com/live.mp3";
+  let installed = false;
+  let hasPlayer = false;
+  let checkWorks = true;
+  let playWorks = false;
+  let terminalCommand;
+  const installedPackages = [];
+  const context = {
+    View: class {},
+    div: elementStub,
+    svg: elementStub,
+    v_flex: elementStub,
+    h_flex: elementStub,
+    Input: { new: elementStub },
+    theme: () => ({ foreground: "#cdd6f4", dim: "#6c7086" }),
+    appHome: () => `${userHome}/herdr`,
+    window: () => null,
+    shared: (key) => values.get(key),
+    setShared: (key, value) => values.set(key, value),
+    settings: () => ({ wsl: "Ubuntu" }),
+    readTextFile: async () => readFileSync(new URL("../mods/company-music/find-python.ps1", import.meta.url), "utf8"),
+    exec: async (bin, args, options) => {
+      assert.strictEqual(options.on, null);
+      if (bin === "powershell.exe") {
+        const script = args.at(-1);
+        if (script.includes("PythonCore")) {
+          return { code: 0, stdout: installed ? `${python}\r\n` : "" };
+        }
+        if (script.includes("Start-Process")) {
+          terminalCommand = script;
+          return { code: 0 };
+        }
+        if (script.includes("Remove-Item")) return { code: 0 };
+        const packages = Array.from(script.matchAll(/\$wingetArgs \+ @\('([^']+)'/g), ([, name]) => name);
+        assert.ok(packages.length);
+        installedPackages.push(packages);
+        if (packages.includes("Python.Python.3.13")) {
+          assert.match(script, /\$wingetArgs \+ @\('Python\.Python\.3\.13', '--scope', 'user'\)/);
+          installed = true;
+        }
+        if (packages.includes("Gyan.FFmpeg")) hasPlayer = true;
+        return { code: 0 };
+      }
+      if (bin !== python || !installed) throw new Error("Executable missing from inherited PATH");
+      if (args[0] === "-c") return { code: 0 };
+      if (args[1] === "check" && !checkWorks) return { code: 1, stdout: "" };
+      const status = args[1] === "check"
+        ? { status: "ok", platform: "win32", has_player: hasPlayer, has_ytdlp: hasPlayer }
+        : playWorks ? { status: "playing", url: track, playing: true, history: [] } : null;
+      return { code: status ? 0 : 1, stdout: status ? JSON.stringify(status) : "" };
+    },
+  };
+  const source = readFileSync(new URL("../mods/company-music/main.js", import.meta.url), "utf8");
+  const Music = runInNewContext(source.replace(/^import .+\n/gm, "").replace("export default class", "class") + "\nCompanyMusic", context);
+  const music = new Music();
+  music.guideTab = music.platform();
+  music.searchResults = null;
+  const cx = { notify() {}, task: null, spawn(callback) { this.task = callback(this); } };
+  const findButton = (node, label) => {
+    if (typeof node !== "object" || !node) return;
+    const children = Array.isArray(node) ? node : node._children ?? [];
+    if (node._click && children.includes(label)) return node._click;
+    for (const child of children) {
+      const button = findButton(child, label);
+      if (button) return button;
+    }
+  };
+  const click = (label) => {
+    const button = findButton(music.render(), label);
+    assert.equal(typeof button, "function", `Expected ${label} to be available`);
+    return button(null, cx);
+  };
+
+  await music.checkDeps(cx);
+  assert.equal(music.depStatus.has_python, false);
+  assert.equal(music.showGuide, true);
+  click("Skip →");
+  await music.play(track, null, cx);
+  assert.match(music.error, /Could not start audio player/);
+  click("SETUP GUIDE →");
+  click("⚡ Auto-Install (winget)");
+  await cx.task;
+  assert.equal(installed, true);
+  assert.deepEqual(installedPackages, [["Python.Python.3.13"], ["Gyan.FFmpeg", "yt-dlp.yt-dlp"]]);
+  assert.equal(music.depStatus.has_python, true);
+  assert.equal(music.showGuide, false);
+  assert.equal(music.installing, false);
+  assert.equal(values.get("pixel-hq.music").error, null);
+
+  await music.play(track, null, cx);
+  click("SETUP GUIDE →");
+  click("⚡ Auto-Install (winget)");
+  await cx.task;
+  assert.match(music.installMsg, /already available/);
+  click("Skip →");
+  playWorks = true;
+  await music.play(track, null, cx);
+  assert.equal(values.get("pixel-hq.music").playing, true);
+
+  const statusSource = readFileSync(new URL("../mods/company-status/main.js", import.meta.url), "utf8");
+  const resolver = statusSource.slice(statusSource.indexOf("let detectedPythonBin"), statusSource.indexOf("function formatTime"));
+  const runPlayer = runInNewContext(resolver + "\nrunPlayer", { ...context });
+  assert.equal((await runPlayer(["status"])).playing, true);
+
+  hasPlayer = false;
+  await music.checkDeps(cx);
+  assert.equal(music.depStatus.has_python, true);
+  assert.equal(music.showGuide, true);
+  await click("🖥️ Open PowerShell");
+  assert.match(terminalCommand, /powershell\.exe.*-NoProfile/);
+  assert.match(terminalCommand, /Gyan\.FFmpeg/);
+  assert.doesNotMatch(terminalCommand, /Python\.Python/);
+  click("⚡ Auto-Install (winget)");
+  await cx.task;
+  assert.deepEqual(installedPackages.at(-1), ["Gyan.FFmpeg", "yt-dlp.yt-dlp"]);
+
+  checkWorks = false;
+  await music.checkDeps(cx);
+  assert.equal(music.depStatus.has_python, true);
+  assert.equal(music.depStatus.has_player, null);
+  click("⚡ Auto-Install (winget)");
+  await cx.task;
+  assert.match(music.installMsg, /Python is available, but MusicBox could not check/);
+  assert.equal(installedPackages.length, 3);
+
+  installed = false;
+  await music.play(track, null, cx);
+  assert.equal(music.depStatus.has_python, false);
+  assert.equal(music.showGuide, true);
+  console.log("PASS: Windows MusicBox discovers and uses Windows Python with a WSL terminal, and installs only missing dependencies");
+}
+
 async function testMusicBoxSearchFlow() {
   const source = readFileSync(new URL("../mods/company-music/main.js", import.meta.url), "utf8");
   const values = new Map();
   const timers = [];
   const played = [];
-  const elementStub = () => {
-    const proxy = new Proxy(
-      { _children: [] },
-      {
-        get(target, prop) {
-          if (prop === "when") {
-            return (cond, fn) => {
-              if (cond && typeof fn === "function") fn(proxy);
-              return proxy;
-            };
-          }
-          if (prop === "hover") {
-            return (fn) => {
-              if (typeof fn === "function") fn(proxy);
-              return proxy;
-            };
-          }
-          return (...args) => {
-            if (prop === "child" || prop === "children") target._children.push(...args);
-            return proxy;
-          };
-        },
-      }
-    );
-    return proxy;
-  };
   let resolvers = [];
   const context = {
     View: class {},
@@ -566,6 +805,8 @@ testPauseAndResumeTransitions();
 await testBinaryResolutionCaching();
 await testMacAutoInstall();
 await testLinuxAndWindowsInstallProgress();
+await testSetupStageHandoffAndRetry();
+await testWindowsSetupRecovery();
 testMusicBoxDisableToggle();
 testMusicBoxHotkeyAndNotification();
 await testMusicBoxSearchFlow();

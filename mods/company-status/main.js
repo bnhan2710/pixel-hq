@@ -56,28 +56,40 @@ function isMusicBoxDisabled() {
 
 let detectedPythonBin = null;
 
-async function getPythonBin() {
-  if (detectedPythonBin) return detectedPythonBin;
-  const script = `${appHome()}/mods/company-music/player.py`;
-  const isWin = window()?.platform === "windows" || appHome().includes(":") || appHome().includes("\\");
-  const isMac = window()?.platform === "macos";
-  const candidates = isWin ? ["python", "py", "python3"] : ["python3", "python"];
-  if (isMac) candidates.unshift("/opt/homebrew/bin/python3", "/usr/local/bin/python3");
+async function windowsPythonPaths() {
+  const script = await readTextFile(`${appHome()}/mods/company-music/find-python.ps1`).catch(() => null);
+  if (!script) return [];
+  const result = await exec("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", script], { on: null, timeout: 4000 }).catch(() => null);
+  return result?.stdout?.trim().split(/\r?\n/).filter(Boolean) ?? [];
+}
+
+async function probePython(candidates) {
   for (const bin of candidates) {
-    const r = await exec(bin, [script, "check"], { timeout: 4000 }).catch(() => null);
-    if (r?.stdout && r.stdout.includes('"status"')) {
-      detectedPythonBin = bin;
-      return bin;
-    }
+    const result = await exec(bin, ["-c", "import sys; sys.exit(0 if sys.version_info >= (3, 7) else 1)"], { on: null, timeout: 4000 }).catch(() => null);
+    if (result?.code === 0) return bin;
   }
   return null;
+}
+
+async function getPythonBin() {
+  if (detectedPythonBin) return detectedPythonBin;
+  const platform = window()?.platform;
+  const isWin = platform ? platform === "windows" : /^[A-Z]:[\\/]|^\\\\/i.test(appHome());
+  const isMac = platform === "macos";
+  const candidates = isWin ? ["python", "py", "python3"] : ["python3", "python"];
+  if (isMac) candidates.unshift("/opt/homebrew/bin/python3", "/usr/local/bin/python3");
+  detectedPythonBin = await probePython(candidates);
+  if (!detectedPythonBin && isWin) {
+    detectedPythonBin = await probePython(await windowsPythonPaths());
+  }
+  return detectedPythonBin;
 }
 
 async function runPlayer(args, timeout = 15000) {
   const bin = await getPythonBin();
   if (!bin) return null;
   const script = `${appHome()}/mods/company-music/player.py`;
-  const r = await exec(bin, [script, ...args], { timeout }).catch(() => null);
+  const r = await exec(bin, [script, ...args], { on: null, timeout }).catch(() => null);
   if (!r?.stdout) return null;
   try {
     return JSON.parse(r.stdout.trim().split("\n").pop());

@@ -145,6 +145,7 @@ async function testMacAutoInstall() {
   const timers = [];
   let brewOutput = "";
   let brewExitCode = 0;
+  let brewAvailable = true;
   let dependenciesReady = false;
   let finishInstall;
   const installResult = new Promise((resolve) => { finishInstall = resolve; });
@@ -155,7 +156,7 @@ async function testMacAutoInstall() {
     shared: (key) => values.get(key),
     setShared: (key, value) => values.set(key, value),
     exec: async (bin, args) => {
-      if (bin === "/opt/homebrew/bin/brew") return { code: 0 };
+      if (bin === "/opt/homebrew/bin/brew" && brewAvailable) return { code: 0 };
       if (bin === "/bin/sh") {
         assert.deepEqual(Array.from(args.slice(4, 6)), ["/opt/homebrew/bin/brew", "install"]);
         assert.ok(args[1].includes('} > "$log" 2>&1'));
@@ -222,6 +223,11 @@ async function testMacAutoInstall() {
   await music.installYtDlpOnly(cx);
   assert.equal(music.installing, false);
   assert.match(music.error, /Automatic installation failed/);
+  brewAvailable = false;
+  await music.runAutoInstall("macos", cx);
+  assert.equal(music.installing, false);
+  assert.match(music.installMsg, /Homebrew was not found/);
+  assert.deepEqual(installed, ["python", "yt-dlp", "yt-dlp"]);
   console.log("PASS: macOS setup reports Homebrew progress, recovers after reopening, and clears the banner without replaying active audio");
 }
 
@@ -259,10 +265,11 @@ async function testLinuxAndWindowsInstallProgress() {
       assert.equal(music.depStatus.has_python, false);
       calls.length = 0;
     }
-    music.depStatus = { has_player: false, has_ytdlp: false };
-    music.checkDeps = async () => ({ has_player: true, has_ytdlp: true });
+    let dependenciesReady = false;
+    music.checkDeps = async () => ({ has_python: true, has_player: dependenciesReady, has_ytdlp: dependenciesReady });
     const cx = { notify() {}, task: null, spawn(callback) { this.task = callback(this); } };
     const install = music.runAutoInstall(platform, cx);
+    await new Promise(setImmediate);
     const [command, args] = calls[0];
     assert.match(values.get(setupKey).msg, /Installing ffmpeg, yt-dlp/);
     if (platform === "windows") {
@@ -277,11 +284,96 @@ async function testLinuxAndWindowsInstallProgress() {
     music.pollSetup(cx);
     await cx.task;
     assert.equal(music.installProgress.text, "Downloading yt_dlp.whl (3.3 MB)");
+    dependenciesReady = true;
     release();
     await install;
     assert.equal(music.installing, false);
   }
   console.log("PASS: Linux and Windows share live installer output and clear completed setup");
+}
+
+async function testSetupStageHandoffAndRetry() {
+  const source = readFileSync(new URL("../mods/company-music/main.js", import.meta.url), "utf8");
+  const setupKey = "pixel-hq.music-setup";
+  const values = new Map();
+  const installers = [];
+  const logs = new Map();
+  let hasPython = false;
+  let hasPlayer = false;
+  const Music = runInNewContext(source.replace(/^import .+\n/gm, "").replace("export default class", "class") +
+    "\nCompanyMusic", {
+    View: class {},
+    appHome: () => "/home/test/herdr",
+    window: () => ({ platform: "linux" }),
+    shared: (key) => values.get(key),
+    setShared: (key, value) => values.set(key, value),
+    exec: async (command, args) => {
+      if (command === "python3" && hasPython) {
+        return { code: 0, stdout: JSON.stringify({ status: "ok", has_player: hasPlayer, has_ytdlp: true }) };
+      }
+      if (command === "/bin/sh") {
+        const logPath = args[3];
+        const packages = args.slice(8);
+        return new Promise((finish) => installers.push({ logPath, packages: Array.from(packages), finish }));
+      }
+      if (command === "/usr/bin/tail") return { code: 0, stdout: logs.get(args.at(-1)) || "" };
+      if (command === "/bin/rm") return { code: 0 };
+      throw new Error("Executable missing");
+    },
+  });
+  const music = new Music();
+  const reopened = new Music();
+  const cx = { notify() {}, task: null, spawn(callback) { this.task = callback(this); } };
+  const firstInstall = music.runAutoInstall("linux", cx);
+  const duplicate = reopened.runAutoInstall("linux", cx);
+  await new Promise(setImmediate);
+  await duplicate;
+  assert.deepEqual(installers.map((install) => install.packages), [["python"]]);
+
+  logs.set(installers[0].logPath, "Installing Python\nPIXEL_HQ_INSTALL_EXIT=");
+  reopened.pollSetup(cx);
+  await cx.task;
+  assert.equal(values.get(setupKey)?.logPath, installers[0].logPath);
+  assert.equal(reopened.installProgress.text, "Installing Python");
+
+  hasPython = true;
+  logs.set(installers[0].logPath, "Installed Python\nPIXEL_HQ_INSTALL_EXIT=0\n");
+  reopened.pollSetup(cx);
+  const firstPoll = cx.task;
+  await new Promise(setImmediate);
+  assert.deepEqual(installers.map((install) => install.packages), [["python"], ["ffmpeg"]]);
+
+  installers[0].finish({ code: 0 });
+  await firstInstall;
+  assert.equal(values.get(setupKey)?.logPath, installers[1].logPath);
+  logs.set(installers[1].logPath, "Downloading FFmpeg\n");
+  reopened.pollSetup(cx);
+  assert.notEqual(cx.task, firstPoll, "The reopened view must poll FFmpeg while the second installer is still running");
+  await cx.task;
+  assert.equal(reopened.installProgress.text, "Downloading FFmpeg");
+
+  installers[1].finish({ code: 0 });
+  await firstPoll;
+  assert.equal(reopened.installing, false);
+  assert.match(reopened.installMsg, /could not be verified/);
+  const retry = reopened.runAutoInstall("linux", cx);
+  await new Promise(setImmediate);
+  assert.deepEqual(installers.at(-1).packages, ["ffmpeg"]);
+  hasPlayer = true;
+  installers.at(-1).finish({ code: 0 });
+  await retry;
+  assert.equal(reopened.depStatus.has_player, true);
+  assert.equal(reopened.showGuide, false);
+  reopened.depStatus.has_player = false;
+  await reopened.runAutoInstall("linux", cx);
+  assert.equal(installers.length, 3);
+  assert.match(reopened.installMsg, /already available/);
+
+  values.set(setupKey, { installing: true, startedAt: Date.now() - 6000, expiresAt: Date.now() - 1000, platform: "linux" });
+  reopened.pollSetup(cx);
+  assert.equal(reopened.installing, false);
+  assert.match(reopened.installMsg, /Installation timed out/);
+  console.log("PASS: Duplicate clicks, partial logs, progress after reopening, false success, selective retry, and timeout recovery");
 }
 
 function testMusicBoxDisableToggle() {
@@ -713,6 +805,7 @@ testPauseAndResumeTransitions();
 await testBinaryResolutionCaching();
 await testMacAutoInstall();
 await testLinuxAndWindowsInstallProgress();
+await testSetupStageHandoffAndRetry();
 await testWindowsSetupRecovery();
 testMusicBoxDisableToggle();
 testMusicBoxHotkeyAndNotification();

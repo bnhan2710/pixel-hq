@@ -372,6 +372,7 @@ export default class CompanyMusic extends View {
 
     this.readingInstallProgress = true;
     cx.spawn(async (cx) => {
+      let exitCode = null;
       try {
         const result = await (setup.platform === "windows"
           ? exec("powershell.exe", powerShellArgs(`[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false); Get-Content -Tail 25 -Encoding UTF8 -LiteralPath ${powerShellString(setup.logPath)}`), { on: null, timeout: 3000 })
@@ -381,16 +382,17 @@ export default class CompanyMusic extends View {
         const lines = result.stdout.replace(/\x1b\[[0-?]*[ -/]*[@-~]/g, "")
           .split(/[\r\n]+/).map((line) => line.trim()).filter((line) => /[\p{L}\p{N}]/u.test(line));
         const lastLine = lines.pop();
-        const exitCode = lastLine?.startsWith(INSTALL_EXIT_MARKER) ? Number(lastLine.slice(INSTALL_EXIT_MARKER.length)) : null;
-        const detail = exitCode === null ? lastLine : lines.pop();
+        const marker = lastLine?.startsWith(INSTALL_EXIT_MARKER) ? lastLine.slice(INSTALL_EXIT_MARKER.length) : null;
+        if (marker !== null && /^-?\d+$/.test(marker)) exitCode = Number(marker);
+        const detail = marker === null ? lastLine : lines.pop();
         if (detail && (this.installProgress?.logPath !== setup.logPath || this.installProgress.text !== detail)) {
           this.installProgress = { logPath: setup.logPath, text: detail };
           cx.notify();
         }
-        if (exitCode !== null) await this.finishInstall(setup, exitCode, cx);
       } finally {
         this.readingInstallProgress = false;
       }
+      if (exitCode !== null) await this.finishInstall(setup, exitCode, cx);
     });
   }
 
@@ -402,6 +404,7 @@ export default class CompanyMusic extends View {
   }
 
   async installDependencies(platform, packages, ytDlpOnly, cx) {
+    if (this.installing) return;
     const startedAt = Date.now();
     const setup = {
       installing: true,
@@ -455,7 +458,7 @@ shift
       expiresAt: Date.now() + 25000,
       msg: setup.ytDlpOnly ? "Verifying yt-dlp installation..." : "Verifying audio dependencies..."
     });
-    let continueSetup = false;
+    let nextPackages = [];
     try {
       const deps = await this.checkDeps(cx);
       if (shared(SETUP_KEY)?.logPath !== setup.logPath) return;
@@ -473,8 +476,8 @@ shift
         this.installMsg = message;
         if (setup.ytDlpOnly) this.error = `Could not install yt-dlp. ${message}`;
         else this.showGuide = true;
-      } else {
-        continueSetup = packages.includes("python") && missingPackages(deps).length > 0;
+      } else if (packages.includes("python")) {
+        nextPackages = missingPackages(deps);
       }
     } finally {
       if (shared(SETUP_KEY)?.logPath === setup.logPath) {
@@ -483,7 +486,7 @@ shift
         cx.notify();
       }
     }
-    if (continueSetup) await this.runAutoInstall(setup.platform, cx);
+    if (nextPackages.length) await this.installDependencies(setup.platform, nextPackages, false, cx);
   }
 
   async syncStatus(cx) {
@@ -500,7 +503,7 @@ shift
     if (cx) cx.notify();
   }
 
-  async checkDeps(cx) {
+  async checkDeps(cx, keepGuide = false) {
     detectedPythonBin = null;
     const python = await getPythonBin();
     const res = python ? await runPlayer(["check"], 4000) : null;
@@ -513,7 +516,7 @@ shift
     }
     const restoredPlayer = res.has_player && this.depStatus && this.depStatus.has_player !== true;
     this.depStatus = { ...res, has_python: true };
-    this.showGuide = !res.has_player;
+    this.showGuide = keepGuide || !res.has_player;
     if (this.installMsg === CHECK_ERROR) this.installMsg = null;
     const setup = shared(SETUP_KEY);
     if (res.has_player && (restoredPlayer || setup?.verifying)) {
@@ -705,14 +708,14 @@ else exit 1; fi`;
       return;
     }
 
-    if (!this.depStatus) await this.checkDeps(cx);
+    const deps = await this.checkDeps(cx, this.showGuide);
     if (this.installing) return;
 
-    const packages = missingPackages(this.depStatus);
+    const packages = missingPackages(deps);
     if (packages.length) {
       await this.installDependencies(targetOs, packages, false, cx);
     } else {
-      this.installMsg = this.depStatus?.has_player === null
+      this.installMsg = deps?.has_player === null
         ? CHECK_ERROR
         : "Python, the audio player, and yt-dlp are already available.";
       cx.notify();

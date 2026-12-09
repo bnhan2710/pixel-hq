@@ -188,7 +188,7 @@ async function syncSettingsVisibility(disabled) {
 
 let detectedPythonBin = null;
 const PLAYER_FILE = "mods/company-music/player.py";
-const PLAYER_BLOB = "003c3d308c5ff91551def608348f50ca600770c2";
+const PLAYER_BLOB = "f9faf680459a16da73c8103a6cff3b3ea7c46b21";
 const PLAYER_RECOVERY_FILE = `pixel-hq/musicbox/${PLAYER_BLOB}/player.py`;
 
 function pathFromAppHome(path, home = appHome()) {
@@ -196,6 +196,56 @@ function pathFromAppHome(path, home = appHome()) {
     return `${home.replace(/[\\/]+$/, "")}/${path}`.replace(/\//g, "\\");
   }
   return `${home.replace(/\/+$/, "")}/${path}`;
+}
+
+// exec() runs in herdr-core's environment, which is not always the window's OS: with WSL active
+// the window reports "windows" while python, ffplay and every path used by exec() live in the distro.
+let hostPlatform = null;
+const hostHomes = new Map();
+
+function windowPlatform() {
+  const platform = window()?.platform;
+  if (platform) return platform;
+  return /^[A-Z]:[\\/]|^\\\\/i.test(appHome()) ? "windows" : null;
+}
+
+async function detectHostPlatform() {
+  if (hostPlatform) return hostPlatform;
+  const result = await exec("uname", ["-s"], { on: null, timeout: 4000 }).catch(() => null);
+  const kernel = result?.code === 0 ? result.stdout.trim() : "";
+  const detected = kernel === "Linux" ? "linux" : kernel === "Darwin" ? "macos" : windowPlatform();
+  if (detected) hostPlatform = detected;
+  return detected;
+}
+
+// appHome() is a Windows path under WSL; programs run by exec() need it as a Linux path.
+function wslMountPath(home) {
+  return `/mnt/${home[0].toLowerCase()}/${home.slice(3).replace(/\\/g, "/")}`;
+}
+
+function isWindowsPath(path) {
+  return /^[a-z]:[\\/]/i.test(path);
+}
+
+// Synchronous: usable once detectHostPlatform() has run, which every dependency check does first.
+function hostAppHomeSync() {
+  const home = appHome();
+  if (!isWindowsPath(home) || hostPlatform === "windows" || !hostPlatform) return home;
+  return hostHomes.get(home) || wslMountPath(home);
+}
+
+async function hostAppHome() {
+  const home = appHome();
+  if (!isWindowsPath(home) || await detectHostPlatform() === "windows") return home;
+  if (!hostHomes.has(home)) {
+    const result = await exec("wslpath", ["-u", home], { on: null, timeout: 4000 }).catch(() => null);
+    hostHomes.set(home, (result?.code === 0 && result.stdout.trim()) || wslMountPath(home));
+  }
+  return hostHomes.get(home);
+}
+
+async function hostPathFromAppHome(path) {
+  return pathFromAppHome(path, await hostAppHome());
 }
 
 async function windowsPythonPaths() {
@@ -217,8 +267,8 @@ async function probePython(candidates, isWindows) {
 
 async function getPythonBin() {
   if (detectedPythonBin) return detectedPythonBin;
-  const platform = window()?.platform;
-  const isWin = platform ? platform === "windows" : /^[A-Z]:[\\/]|^\\\\/i.test(appHome());
+  const platform = await detectHostPlatform();
+  const isWin = platform === "windows";
   const isMac = platform === "macos";
   const candidates = isWin ? ["python", "py", "python3"] : ["python3", "python"];
   if (isMac) candidates.unshift("/opt/homebrew/bin/python3", "/usr/local/bin/python3");
@@ -240,11 +290,10 @@ function isCompletePlayerSource(source) {
 
 async function execPlayer(bin, args, timeout) {
   const options = { on: null, timeout };
-  const result = await exec(bin, [pathFromAppHome(PLAYER_FILE), ...args], options);
+  const result = await exec(bin, [await hostPathFromAppHome(PLAYER_FILE), ...args], options);
   if (!playerFileNotFound(result)) return result;
-  const recoveryPath = pathFromAppHome(PLAYER_RECOVERY_FILE);
-  if (!isCompletePlayerSource(await readTextFile(recoveryPath).catch(() => null))) return result;
-  return exec(bin, [recoveryPath, ...args], options);
+  if (!isCompletePlayerSource(await readTextFile(pathFromAppHome(PLAYER_RECOVERY_FILE)).catch(() => null))) return result;
+  return exec(bin, [await hostPathFromAppHome(PLAYER_RECOVERY_FILE), ...args], options);
 }
 
 async function restorePlayerFile() {
@@ -496,7 +545,7 @@ export default class CompanyMusic extends View {
       msg: `Installing ${packages.join(", ")} via ${INSTALLER_NAMES[platform]}...`,
       startedAt,
       expiresAt: startedAt + INSTALL_TIMEOUT + 15000,
-      logPath: pathFromAppHome(`.music-install-${startedAt}-${packages.join("-")}.log`),
+      logPath: pathFromAppHome(`.music-install-${startedAt}-${packages.join("-")}.log`, hostAppHomeSync()),
       ytDlpOnly
     };
     this.installMsg = null;
@@ -605,6 +654,7 @@ shift
   async checkDeps(cx, keepGuide = false) {
     detectedPythonBin = null;
     const python = await getPythonBin();
+    if (hostPlatform && this.guideTab === windowPlatform()) this.guideTab = hostPlatform;
     const result = python ? await execPlayer(python, ["check"], DEPENDENCY_CHECK_TIMEOUT).catch((error) => ({ error })) : null;
     const res = result?.code === 0 ? readPlayerResponse(result) : null;
     const isCapability = (value) => value === true || value === false || value === null;
@@ -821,7 +871,7 @@ else exit 1; fi`;
   }
 
   platform() {
-    const platform = window()?.platform;
+    const platform = hostPlatform || window()?.platform;
     if (platform) return platform;
     if (this.depStatus?.platform === "win32" || /^[A-Z]:[\\/]|^\\\\/i.test(appHome())) return "windows";
     return this.depStatus?.platform === "darwin" ? "macos" : "linux";

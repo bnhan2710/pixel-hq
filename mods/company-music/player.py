@@ -21,14 +21,22 @@ if hasattr(sys.stdout, "reconfigure"):
 if hasattr(sys.stderr, "reconfigure"):
     sys.stderr.reconfigure(encoding="utf-8", errors="replace")
 
+WIN_DETACHED_PROCESS = 0x00000008
+WIN_CREATE_NO_WINDOW = 0x08000000
+WIN_CREATE_BREAKAWAY_FROM_JOB = 0x01000000
+ERROR_ACCESS_DENIED = 5
+# CREATE_BREAKAWAY_FROM_JOB lets the player outlive the app, but Windows rejects it with
+# ERROR_ACCESS_DENIED when the surrounding job object (a terminal, sandbox, or policy) does not
+# allow breakaway. Without a fallback every spawn fails and MusicBox reports ffplay/yt-dlp as missing.
+_breakaway_allowed = True
+
 def get_subprocess_kwargs(**kwargs):
     kwargs["close_fds"] = True
     if sys.platform == "win32":
-        flags = kwargs.get("creationflags", 0)
-        DETACHED_PROCESS = 0x00000008
-        CREATE_NO_WINDOW = 0x08000000
-        CREATE_BREAKAWAY_FROM_JOB = 0x01000000
-        kwargs["creationflags"] = flags | DETACHED_PROCESS | CREATE_NO_WINDOW | CREATE_BREAKAWAY_FROM_JOB
+        flags = kwargs.get("creationflags", 0) | WIN_DETACHED_PROCESS | WIN_CREATE_NO_WINDOW
+        if _breakaway_allowed:
+            flags |= WIN_CREATE_BREAKAWAY_FROM_JOB
+        kwargs["creationflags"] = flags
         startupinfo = kwargs.get("startupinfo")
         if startupinfo is None:
             startupinfo = subprocess.STARTUPINFO()
@@ -37,11 +45,31 @@ def get_subprocess_kwargs(**kwargs):
         kwargs["startupinfo"] = startupinfo
     return kwargs
 
+def breakaway_denied(error, kwargs):
+    return (
+        sys.platform == "win32"
+        and isinstance(error, PermissionError)
+        and getattr(error, "winerror", None) == ERROR_ACCESS_DENIED
+        and bool(kwargs.get("creationflags", 0) & WIN_CREATE_BREAKAWAY_FROM_JOB)
+    )
+
+def spawn_cmd(launch, *args, **kwargs):
+    global _breakaway_allowed
+    final = get_subprocess_kwargs(**kwargs)
+    try:
+        return launch(*args, **final)
+    except PermissionError as error:
+        if not breakaway_denied(error, final):
+            raise
+        _breakaway_allowed = False
+        log_debug("Job object refused CREATE_BREAKAWAY_FROM_JOB; spawning without it")
+        return launch(*args, **get_subprocess_kwargs(**kwargs))
+
 def run_cmd(*args, **kwargs):
-    return subprocess.run(*args, **get_subprocess_kwargs(**kwargs))
+    return spawn_cmd(subprocess.run, *args, **kwargs)
 
 def popen_cmd(*args, **kwargs):
-    return subprocess.Popen(*args, **get_subprocess_kwargs(**kwargs))
+    return spawn_cmd(subprocess.Popen, *args, **kwargs)
 
 CACHE_DIR = os.environ.get("PIXEL_HQ_CACHE_DIR") or os.path.expanduser("~/.cache/pixel-hq/music")
 STATE_FILE = os.path.join(CACHE_DIR, "state.json")

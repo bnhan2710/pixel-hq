@@ -1154,6 +1154,48 @@ def test_checks_require_working_executables():
         assert player.find_ytdlp_bin() == "yt-dlp.exe"
     print("PASS: Broken or unresponsive executables are skipped in favor of working candidates")
 
+def test_windows_spawn_survives_job_breakaway_denial():
+    print("=== Test: Windows spawn falls back when the job refuses breakaway ===")
+    breakaway = player.WIN_CREATE_BREAKAWAY_FROM_JOB
+    denied = PermissionError(13, "Access is denied")
+    denied.winerror = 5
+    other = PermissionError(13, "Access is denied")
+    other.winerror = 32
+    calls = []
+
+    def launch_refusing_breakaway(*args, **kwargs):
+        calls.append(kwargs["creationflags"])
+        if kwargs["creationflags"] & breakaway:
+            raise denied
+        return "spawned"
+
+    fake_startupinfo = SimpleNamespace(dwFlags=0, wShowWindow=1)
+    fake_subprocess = SimpleNamespace(STARTUPINFO=lambda: fake_startupinfo, STARTF_USESHOWWINDOW=1)
+    with patch.object(player.sys, "platform", "win32"), patch.object(player, "subprocess", fake_subprocess), \
+         patch.object(player, "_breakaway_allowed", True), patch.object(player, "log_debug"):
+        assert player.spawn_cmd(launch_refusing_breakaway, ["x"]) == "spawned"
+        assert len(calls) == 2 and calls[0] & breakaway and not calls[1] & breakaway
+        assert calls[1] & player.WIN_DETACHED_PROCESS and calls[1] & player.WIN_CREATE_NO_WINDOW
+        assert player._breakaway_allowed is False
+        calls.clear()
+        assert player.spawn_cmd(launch_refusing_breakaway, ["x"]) == "spawned"
+        assert len(calls) == 1 and not calls[0] & breakaway
+
+    def launch_other_error(*args, **kwargs):
+        raise other
+
+    with patch.object(player.sys, "platform", "win32"), patch.object(player, "subprocess", fake_subprocess), \
+         patch.object(player, "_breakaway_allowed", True):
+        try:
+            player.spawn_cmd(launch_other_error, ["x"])
+            raise AssertionError("unrelated PermissionError must propagate")
+        except PermissionError as error:
+            assert error is other
+        assert player._breakaway_allowed is True
+    with patch.object(player.sys, "platform", "linux"):
+        assert "creationflags" not in player.get_subprocess_kwargs()
+    print("PASS: Windows spawn falls back when the job refuses breakaway")
+
 def main():
     suite_td = tempfile.mkdtemp(prefix="pixel_hq_test_cache_")
     orig_env = os.environ.get("PIXEL_HQ_CACHE_DIR")
@@ -1186,6 +1228,7 @@ def main():
         test_playback_failure_messages()
         test_check_keeps_independent_dependency_results()
         test_checks_require_working_executables()
+        test_windows_spawn_survives_job_breakaway_denial()
         print("All applicable Music Player test suites passed successfully!")
     finally:
         player.set_cache_dir(orig_cache)

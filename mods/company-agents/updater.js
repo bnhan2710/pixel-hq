@@ -8,6 +8,7 @@ const MUSICBOX_PLAYER = "mods/company-music/player.py";
 const LAST_LEGACY_VERSION = "1.8.6";
 const UPDATE_TIMEOUT = 120000;
 const FETCH_RETRIES = 4;
+const FETCH_RETRY_BASE_DELAY = 250;
 const PIXEL_HQ_FILES = [
   "layouts/pixel-hq.json",
   "layouts/pixel-hq.svg",
@@ -98,26 +99,33 @@ function pathFromAppHome(path) {
   return `${home.replace(/\/+$/, "")}/${path}`;
 }
 
-async function fetchWithRetry(url, init, active) {
+function retryDelay(ms) {
+  return typeof setTimeout === "function"
+    ? new Promise((resolve) => setTimeout(resolve, ms))
+    : Promise.resolve();
+}
+
+async function fetchWithRetry(url, init, active, read) {
   for (let attempt = 0; ; attempt++) {
     if (active && !active()) throw new Error("The update expired. Try again.");
     try {
-      return await fetch(url, init);
+      const res = await fetch(url, init);
+      return read ? await read(res) : res;
     } catch (error) {
       if (attempt >= FETCH_RETRIES) throw error;
+      await retryDelay(FETCH_RETRY_BASE_DELAY * 2 ** attempt);
     }
   }
 }
 
 async function github(ref, active) {
-  const res = await fetchWithRetry(`${REPO_API}/${ref}`, {
+  return fetchWithRetry(`${REPO_API}/${ref}`, {
     headers: { "User-Agent": "Pixel-HQ-Updater" },
-  }, active);
-  return res.ok ? res.json() : null;
+  }, active, (res) => res.ok ? res.json() : null);
 }
 
-function fetchReleaseFile(commit, path, active) {
-  return fetchWithRetry(`${REPO_RAW}/${commit}/${path}`, undefined, active);
+function fetchReleaseFile(commit, path, active, read) {
+  return fetchWithRetry(`${REPO_RAW}/${commit}/${path}`, undefined, active, read);
 }
 
 function parseRelease(release) {
@@ -256,10 +264,14 @@ async function prepareUpdate(ref, active) {
     if (!active()) throw new Error("The update expired. Try again.");
     const batch = paths.slice(index, index + 8);
     const results = await Promise.all(batch.map(async (path) => {
-      const res = await fetchReleaseFile(ref, path, active);
-      if (res.status === 404 && !listed && path !== "mods/company-agents/main.js") return null;
-      if (!res.ok) throw new Error(`HTTP ${res.status} while fetching ${path}`);
-      const content = await res.text();
+      const file = await fetchReleaseFile(ref, path, active, async (res) => {
+        if (res.status === 404 && !listed && path !== "mods/company-agents/main.js") return null;
+        if (!res.ok) return { status: res.status };
+        return { content: await res.text() };
+      });
+      if (!file) return null;
+      if (file.status) throw new Error(`HTTP ${file.status} while fetching ${path}`);
+      const content = file.content;
       downloaded.add(path);
       const target = pathFromAppHome(path);
       const current = await readTextFile(target).catch(() => null);

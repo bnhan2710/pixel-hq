@@ -28,11 +28,28 @@ async function updateHarness(source, options = {}, state = new Map(), files = ne
   const notifications = [];
   const writes = [];
   const deadlines = [];
-  const response = (body) => ({
+  const bodyFailures = {
+    text: new Map(options.textFailures ?? []),
+    json: new Map(options.jsonFailures ?? []),
+  };
+  const failBody = (kind, url) => {
+    const failures = bodyFailures[kind];
+    const needle = [...failures.keys()].find((suffix) => url?.endsWith(suffix));
+    if (!needle || !failures.get(needle)) return false;
+    failures.set(needle, failures.get(needle) - 1);
+    return true;
+  };
+  const response = (body, url) => ({
     ok: true,
     status: 200,
-    text: async () => typeof body === "string" ? body : JSON.stringify(body),
-    json: async () => body,
+    text: async () => {
+      if (failBody("text", url)) throw new Error("Connection dropped");
+      return typeof body === "string" ? body : JSON.stringify(body);
+    },
+    json: async () => {
+      if (failBody("json", url)) throw new Error("Connection dropped");
+      return body;
+    },
   });
   const host = {
     appHome: () => options.appHome ?? "/app",
@@ -52,19 +69,19 @@ async function updateHarness(source, options = {}, state = new Map(), files = ne
     fetch: async (url) => {
       requests.push(url);
       if (options.beforeFetch) await options.beforeFetch(url);
-      if (url.includes("/releases?")) return response(options.releases ?? releases);
-      if (url.endsWith("/commits/refs/tags/v1.8.7") && !options.missingTag) return response({ sha: commitRef });
+      if (url.includes("/releases?")) return response(options.releases ?? releases, url);
+      if (url.endsWith("/commits/refs/tags/v1.8.7") && !options.missingTag) return response({ sha: commitRef }, url);
       if (url.includes(`/git/trees/${commitRef}?`) && !options.fallback) return response({
         sha: "tree-ref",
         tree: [versionFile, modFile, mainFile, ...(options.music ? musicFiles : [])].map(path => ({ type: "blob", path })),
-      });
+      }, url);
       if (options.hang && url.includes("raw.githubusercontent.com")) return new Promise(() => {});
-      if (!options.missingFile && url.endsWith(`/${commitRef}/${mainFile}`)) return response("updated main");
-      if (url.endsWith(`/${commitRef}/${modFile}`)) return response("updated updater");
-      if (options.linked && linkedFiles.some(file => url.endsWith(`/${commitRef}/${file}`))) return response("linked sessions");
+      if (!options.missingFile && url.endsWith(`/${commitRef}/${mainFile}`)) return response("updated main", url);
+      if (url.endsWith(`/${commitRef}/${modFile}`)) return response("updated updater", url);
+      if (options.linked && linkedFiles.some(file => url.endsWith(`/${commitRef}/${file}`))) return response("linked sessions", url);
       if (options.music && musicFiles.some(file => url.endsWith(`/${commitRef}/${file}`))) {
         if (options.missingPlayer && url.endsWith(`/${commitRef}/${musicFiles[1]}`)) return { ok: false, status: 404 };
-        return response("music file");
+        return response("music file", url);
       }
       return { ok: false, status: 404 };
     },
@@ -83,6 +100,9 @@ async function updateHarness(source, options = {}, state = new Map(), files = ne
 updateHarness.nextId = 0;
 
 async function testNetworkRetry(source) {
+  const delays = [];
+  const realSetTimeout = globalThis.setTimeout;
+  globalThis.setTimeout = (callback, ms) => { delays.push(ms); callback(); };
   const releaseRequest = "/releases?per_page=100&page=1";
   const tagRequest = "/commits/refs/tags/v1.8.7";
   const treeRequest = `/git/trees/${commitRef}?recursive=1`;
@@ -105,6 +125,7 @@ async function testNetworkRetry(source) {
   assert.equal(recovery.requests.filter((url) => url.endsWith(fileRequest)).length, 5);
   assert.equal(recovery.requests.filter((url) => url.endsWith(`/${commitRef}/${modFile}`)).length, 1);
 
+  delays.length = 0;
   const persistent = await updateHarness(source, { beforeFetch: (url) => {
     if (url.endsWith(fileRequest)) throw networkError;
   } });
@@ -113,12 +134,24 @@ async function testNetworkRetry(source) {
   assert.deepEqual(persistent.writes, []);
   assert.equal(persistent.state.get("pixel-hq.updating"), null);
   assert.equal(persistent.notifications.at(-1).body, networkError.message);
+  assert.deepEqual(delays, [250, 500, 1000, 2000]);
 
   const missing = await updateHarness(source, { missingFile: true });
   await missing.mod.executePixelHqUpdate(missing.cx);
   assert.equal(missing.requests.filter((url) => url.endsWith(fileRequest)).length, 1);
   assert.deepEqual(missing.writes, []);
   assert.match(missing.notifications.at(-1).body, /HTTP 404/);
+
+  const bodyDrop = await updateHarness(source, {
+    jsonFailures: new Map([[releaseRequest, 1], [tagRequest, 1]]),
+    textFailures: new Map([[fileRequest, 1]]),
+  });
+  await bodyDrop.mod.executePixelHqUpdate(bodyDrop.cx);
+  assert.equal(bodyDrop.state.get("pixel-hq.updated")?.version, latestNotes.version);
+  assert.deepEqual(bodyDrop.writes, [`/app/${modFile}`, `/app/${mainFile}`]);
+  assert.equal(bodyDrop.requests.filter((url) => url.endsWith(releaseRequest)).length, 2);
+  assert.equal(bodyDrop.requests.filter((url) => url.endsWith(tagRequest)).length, 2);
+  assert.equal(bodyDrop.requests.filter((url) => url.endsWith(fileRequest)).length, 2);
 
   let rejectDownload;
   const download = new Promise((_, reject) => { rejectDownload = reject; });
@@ -133,6 +166,7 @@ async function testNetworkRetry(source) {
   assert.equal(expired.requests.filter((url) => url.endsWith(fileRequest)).length, 1);
   assert.deepEqual(expired.writes, []);
   assert.match(expired.notifications.at(-1).body, /timed out/);
+  globalThis.setTimeout = realSetTimeout;
 }
 
 async function testUpdateBehavior(source) {
@@ -345,7 +379,7 @@ async function runTests() {
   await testUpdateBehavior(agentsUpdaterSrc);
   console.log("PASS: commit-pinned downloads, fallback, timeout, failures, reload recovery, and changelog");
   await testNetworkRetry(agentsUpdaterSrc);
-  console.log("PASS: network retry recovers downloads and stops on HTTP errors, exhaustion, or timeout");
+  console.log("PASS: network retry recovers transient failures and dropped bodies with backoff, and stops on HTTP errors, exhaustion, or timeout");
 }
 
 runTests().catch((err) => {

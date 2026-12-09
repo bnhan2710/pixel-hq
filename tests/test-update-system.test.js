@@ -28,11 +28,28 @@ async function updateHarness(source, options = {}, state = new Map(), files = ne
   const notifications = [];
   const writes = [];
   const deadlines = [];
-  const response = (body) => ({
+  const bodyFailures = {
+    text: new Map(options.textFailures ?? []),
+    json: new Map(options.jsonFailures ?? []),
+  };
+  const failBody = (kind, url) => {
+    const failures = bodyFailures[kind];
+    const needle = [...failures.keys()].find((suffix) => url?.endsWith(suffix));
+    if (!needle || !failures.get(needle)) return false;
+    failures.set(needle, failures.get(needle) - 1);
+    return true;
+  };
+  const response = (body, url) => ({
     ok: true,
     status: 200,
-    text: async () => typeof body === "string" ? body : JSON.stringify(body),
-    json: async () => body,
+    text: async () => {
+      if (failBody("text", url)) throw new Error("Connection dropped");
+      return typeof body === "string" ? body : JSON.stringify(body);
+    },
+    json: async () => {
+      if (failBody("json", url)) throw new Error("Connection dropped");
+      return body;
+    },
   });
   const host = {
     appHome: () => options.appHome ?? "/app",
@@ -51,19 +68,20 @@ async function updateHarness(source, options = {}, state = new Map(), files = ne
     notify: (notification) => notifications.push(notification),
     fetch: async (url) => {
       requests.push(url);
-      if (url.includes("/releases?")) return response(options.releases ?? releases);
-      if (url.endsWith("/commits/refs/tags/v1.8.7") && !options.missingTag) return response({ sha: commitRef });
+      if (options.beforeFetch) await options.beforeFetch(url);
+      if (url.includes("/releases?")) return response(options.releases ?? releases, url);
+      if (url.endsWith("/commits/refs/tags/v1.8.7") && !options.missingTag) return response({ sha: commitRef }, url);
       if (url.includes(`/git/trees/${commitRef}?`) && !options.fallback) return response({
         sha: "tree-ref",
         tree: [versionFile, modFile, mainFile, ...(options.music ? musicFiles : [])].map(path => ({ type: "blob", path })),
-      });
+      }, url);
       if (options.hang && url.includes("raw.githubusercontent.com")) return new Promise(() => {});
-      if (!options.missingFile && url.endsWith(`/${commitRef}/${mainFile}`)) return response("updated main");
-      if (url.endsWith(`/${commitRef}/${modFile}`)) return response("updated updater");
-      if (options.linked && linkedFiles.some(file => url.endsWith(`/${commitRef}/${file}`))) return response("linked sessions");
+      if (!options.missingFile && url.endsWith(`/${commitRef}/${mainFile}`)) return response("updated main", url);
+      if (url.endsWith(`/${commitRef}/${modFile}`)) return response("updated updater", url);
+      if (options.linked && linkedFiles.some(file => url.endsWith(`/${commitRef}/${file}`))) return response("linked sessions", url);
       if (options.music && musicFiles.some(file => url.endsWith(`/${commitRef}/${file}`))) {
         if (options.missingPlayer && url.endsWith(`/${commitRef}/${musicFiles[1]}`)) return { ok: false, status: 404 };
-        return response("music file");
+        return response("music file", url);
       }
       return { ok: false, status: 404 };
     },
@@ -80,6 +98,76 @@ async function updateHarness(source, options = {}, state = new Map(), files = ne
   return { mod, cx, state, files, requests, notifications, writes, deadlines };
 }
 updateHarness.nextId = 0;
+
+async function testNetworkRetry(source) {
+  const delays = [];
+  const realSetTimeout = globalThis.setTimeout;
+  globalThis.setTimeout = (callback, ms) => { delays.push(ms); callback(); };
+  const releaseRequest = "/releases?per_page=100&page=1";
+  const tagRequest = "/commits/refs/tags/v1.8.7";
+  const treeRequest = `/git/trees/${commitRef}?recursive=1`;
+  const fileRequest = `/${commitRef}/${mainFile}`;
+  const networkError = new Error("Connection reset");
+  const failures = new Map([[releaseRequest, 1], [tagRequest, 1], [treeRequest, 1], [fileRequest, 4]]);
+  const recovery = await updateHarness(source, { beforeFetch: (url) => {
+    const request = [...failures.keys()].find((suffix) => url.endsWith(suffix));
+    const remaining = failures.get(request);
+    if (!remaining) return;
+    failures.set(request, remaining - 1);
+    throw networkError;
+  } });
+  await recovery.mod.executePixelHqUpdate(recovery.cx);
+  assert.equal(recovery.state.get("pixel-hq.updated")?.version, latestNotes.version);
+  assert.deepEqual(recovery.writes, [`/app/${modFile}`, `/app/${mainFile}`]);
+  for (const request of [releaseRequest, tagRequest, treeRequest]) {
+    assert.equal(recovery.requests.filter((url) => url.endsWith(request)).length, 2);
+  }
+  assert.equal(recovery.requests.filter((url) => url.endsWith(fileRequest)).length, 5);
+  assert.equal(recovery.requests.filter((url) => url.endsWith(`/${commitRef}/${modFile}`)).length, 1);
+
+  delays.length = 0;
+  const persistent = await updateHarness(source, { beforeFetch: (url) => {
+    if (url.endsWith(fileRequest)) throw networkError;
+  } });
+  await persistent.mod.executePixelHqUpdate(persistent.cx);
+  assert.equal(persistent.requests.filter((url) => url.endsWith(fileRequest)).length, 5);
+  assert.deepEqual(persistent.writes, []);
+  assert.equal(persistent.state.get("pixel-hq.updating"), null);
+  assert.equal(persistent.notifications.at(-1).body, networkError.message);
+  assert.deepEqual(delays, [250, 500, 1000, 2000]);
+
+  const missing = await updateHarness(source, { missingFile: true });
+  await missing.mod.executePixelHqUpdate(missing.cx);
+  assert.equal(missing.requests.filter((url) => url.endsWith(fileRequest)).length, 1);
+  assert.deepEqual(missing.writes, []);
+  assert.match(missing.notifications.at(-1).body, /HTTP 404/);
+
+  const bodyDrop = await updateHarness(source, {
+    jsonFailures: new Map([[releaseRequest, 1], [tagRequest, 1]]),
+    textFailures: new Map([[fileRequest, 1]]),
+  });
+  await bodyDrop.mod.executePixelHqUpdate(bodyDrop.cx);
+  assert.equal(bodyDrop.state.get("pixel-hq.updated")?.version, latestNotes.version);
+  assert.deepEqual(bodyDrop.writes, [`/app/${modFile}`, `/app/${mainFile}`]);
+  assert.equal(bodyDrop.requests.filter((url) => url.endsWith(releaseRequest)).length, 2);
+  assert.equal(bodyDrop.requests.filter((url) => url.endsWith(tagRequest)).length, 2);
+  assert.equal(bodyDrop.requests.filter((url) => url.endsWith(fileRequest)).length, 2);
+
+  let rejectDownload;
+  const download = new Promise((_, reject) => { rejectDownload = reject; });
+  const expired = await updateHarness(source, { beforeFetch: (url) => url.endsWith(fileRequest) ? download : undefined });
+  const updating = expired.mod.executePixelHqUpdate(expired.cx);
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(expired.requests.filter((url) => url.endsWith(fileRequest)).length, 1);
+  expired.deadlines[0]();
+  await updating;
+  rejectDownload(networkError);
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(expired.requests.filter((url) => url.endsWith(fileRequest)).length, 1);
+  assert.deepEqual(expired.writes, []);
+  assert.match(expired.notifications.at(-1).body, /timed out/);
+  globalThis.setTimeout = realSetTimeout;
+}
 
 async function testUpdateBehavior(source) {
   const success = await updateHarness(source);
@@ -290,6 +378,8 @@ async function runTests() {
   assert.match(agentsSrc, /openChangelog\(\) \{\s+openOverlay\(\{ mod: "company-agents", kind: "dialog", frame: "none", width: 0\.62, height: 0\.84, props: \{ changelog: true \}/);
   await testUpdateBehavior(agentsUpdaterSrc);
   console.log("PASS: commit-pinned downloads, fallback, timeout, failures, reload recovery, and changelog");
+  await testNetworkRetry(agentsUpdaterSrc);
+  console.log("PASS: network retry recovers transient failures and dropped bodies with backoff, and stops on HTTP errors, exhaustion, or timeout");
 }
 
 runTests().catch((err) => {

@@ -66,9 +66,9 @@ function missingPackages(deps) {
 
 function dependencyStatusMessage(deps) {
   if (!deps?.has_python) return "Python 3.7 or later was not found. Click Auto-Install.";
-  if (deps.has_player === null) return CHECK_ERROR;
-  if (!deps.has_player) return "FFplay or MPV was not found. Click Auto-Install.";
-  if (!deps.has_ytdlp) return "Audio engine is ready. Install yt-dlp for YouTube and SoundCloud.";
+  if (deps.has_player === false) return "FFplay or MPV could not start or was not found. Click Auto-Install.";
+  if (deps.check_error || deps.has_player === null || deps.has_ytdlp === null) return deps.check_error || CHECK_ERROR;
+  if (deps.has_ytdlp === false) return "Audio engine is ready. Install yt-dlp for YouTube and SoundCloud.";
   return "Python, the audio player, and yt-dlp are already available.";
 }
 
@@ -197,8 +197,8 @@ async function windowsPythonPaths() {
 
 async function probePython(candidates) {
   for (const bin of candidates) {
-    const result = await exec(bin, ["-c", "import sys; sys.exit(0 if sys.version_info >= (3, 7) else 1)"], { on: null, timeout: 4000 }).catch(() => null);
-    if (result?.code === 0) return bin;
+    const result = await exec(bin, ["-c", "import sys; sys.stdout.write('PIXEL_HQ_PYTHON' if sys.version_info >= (3, 7) else '')"], { on: null, timeout: 4000 }).catch(() => null);
+    if (result?.code === 0 && result.stdout?.trim().endsWith("PIXEL_HQ_PYTHON")) return bin;
   }
   return null;
 }
@@ -217,17 +217,38 @@ async function getPythonBin() {
   return detectedPythonBin;
 }
 
-async function runPlayer(args, timeout = 15000) {
-  const bin = await getPythonBin();
-  if (!bin) return null;
+function execPlayer(bin, args, timeout) {
   const script = `${appHome()}/mods/company-music/player.py`;
-  const r = await exec(bin, [script, ...args], { on: null, timeout }).catch(() => null);
-  if (!r?.stdout) return null;
+  return exec(bin, [script, ...args], { on: null, timeout });
+}
+
+function readPlayerResponse(result) {
+  if (!result?.stdout) return null;
   try {
-    return JSON.parse(r.stdout.trim().split("\n").pop());
+    return JSON.parse(result.stdout.trim().split("\n").pop());
   } catch {
     return null;
   }
+}
+
+async function runPlayer(args, timeout = 15000) {
+  const bin = await getPythonBin();
+  return bin ? readPlayerResponse(await execPlayer(bin, args, timeout).catch(() => null)) : null;
+}
+
+function describeCheckFailure(result) {
+  if (/timed out|timeout|took longer than/i.test(String(result?.error || ""))) {
+    return `The MusicBox dependency check timed out after ${DEPENDENCY_CHECK_TIMEOUT / 1000} seconds. Click Re-check.`;
+  }
+  if (/can't open file/i.test(result?.stderr || "")) {
+    return "Python could not open MusicBox’s player.py. Reinstall the Pixel HQ mod files, then click Re-check.";
+  }
+  if (Number.isInteger(result?.code) && result.code !== 0) {
+    const reason = result.stderr?.trim().split(/\r?\n/).pop()?.match(/^(\w*(?:Error|Exception)):/)?.[1];
+    const detail = reason ? `${reason}, exit code ${result.code}` : `exit code ${result.code}`;
+    return `MusicBox’s dependency check failed (${detail}). Click Re-check.`;
+  }
+  return result?.error ? "MusicBox could not start the dependency check with the detected Python. Click Re-check." : CHECK_ERROR;
 }
 
 async function findHomebrew() {
@@ -486,7 +507,7 @@ shift
           : exitCode === 0
             ? "The requested dependencies could not be verified. Click Re-check after manual setup."
             : "Automatic installation failed. Use the setup guide to install manually.";
-        if (deps?.has_python && deps.has_player === null) message = CHECK_ERROR;
+        if (deps?.check_error) message = deps.check_error;
         this.installMsg = message;
         if (setup.ytDlpOnly) this.error = `Could not install yt-dlp. ${message}`;
         else this.showGuide = true;
@@ -530,18 +551,23 @@ shift
   async checkDeps(cx, keepGuide = false) {
     detectedPythonBin = null;
     const python = await getPythonBin();
-    const res = python ? await runPlayer(["check"], DEPENDENCY_CHECK_TIMEOUT) : null;
-    if (res?.status !== "ok" || typeof res.has_player !== "boolean" || typeof res.has_ytdlp !== "boolean") {
-      this.depStatus = { has_python: Boolean(python), has_player: null, has_ytdlp: null };
+    const result = python ? await execPlayer(python, ["check"], DEPENDENCY_CHECK_TIMEOUT).catch((error) => ({ error })) : null;
+    const res = result?.code === 0 ? readPlayerResponse(result) : null;
+    const isCapability = (value) => value === true || value === false || value === null;
+    if (res?.status !== "ok" || !isCapability(res.has_player) || !isCapability(res.has_ytdlp)) {
+      const checkError = python ? describeCheckFailure(result) : null;
+      this.depStatus = { has_python: Boolean(python), has_player: null, has_ytdlp: null, check_error: checkError };
       this.showGuide = true;
-      if (python) this.installMsg = CHECK_ERROR;
+      if (checkError) this.installMsg = checkError;
       if (cx) cx.notify();
       return this.depStatus;
     }
     const restoredPlayer = res.has_player && this.depStatus && this.depStatus.has_player !== true;
+    const previousCheckError = this.depStatus?.check_error;
     this.depStatus = { ...res, has_python: true };
     this.showGuide = keepGuide || !res.has_player;
-    if (this.installMsg === CHECK_ERROR) this.installMsg = null;
+    if (res.check_error) this.installMsg = res.check_error;
+    else if (this.installMsg === previousCheckError || this.installMsg === CHECK_ERROR) this.installMsg = null;
     const setup = shared(SETUP_KEY);
     if (res.has_player && (restoredPlayer || setup?.verifying)) {
       if (this.error === PLAYER_START_ERROR) this.error = null;

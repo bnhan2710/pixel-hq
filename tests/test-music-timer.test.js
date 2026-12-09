@@ -112,6 +112,7 @@ async function testBinaryResolutionCaching() {
           calls.push([bin, args[0] === "-c" ? "probe" : args.at(-1)]);
           if (!available.has(bin)) throw new Error("Executable missing");
           if (args[0] === "--version") return { code: 0 };
+          if (args[0] === "-c") return { code: 0, stdout: "PIXEL_HQ_PYTHON" };
           return { code: 0, stdout: '{"status":"ok"}' };
         },
       };
@@ -171,6 +172,7 @@ async function testMacAutoInstall() {
       if (bin === "/bin/rm") return { code: 0 };
       if (bin === "/opt/homebrew/bin/python3" && dependenciesReady) {
         assert.equal(values.get(setupKey)?.verifying, true);
+        if (args[0] === "-c") return { code: 0, stdout: "PIXEL_HQ_PYTHON" };
         return { code: 0, stdout: '{"status":"ok","has_player":true,"has_ytdlp":true}' };
       }
       throw new Error("Executable missing");
@@ -310,6 +312,7 @@ async function testSetupStageHandoffAndRetry() {
     setShared: (key, value) => values.set(key, value),
     exec: async (command, args) => {
       if (command === "python3" && hasPython) {
+        if (args[0] === "-c") return { code: 0, stdout: "PIXEL_HQ_PYTHON" };
         return { code: 0, stdout: JSON.stringify({ status: "ok", has_player: hasPlayer, has_ytdlp: true }) };
       }
       if (command === "/bin/sh") {
@@ -504,7 +507,8 @@ async function testWindowsSetupRecovery() {
   const track = "https://stream.example.com/live.mp3";
   let installed = false;
   let hasPlayer = false;
-  let checkWorks = true;
+  let checkFailure = null;
+  let extractorCheckFailed = false;
   let playWorks = false;
   let terminalCommand;
   let registryLookup;
@@ -546,11 +550,19 @@ async function testWindowsSetupRecovery() {
         if (packages.includes("Gyan.FFmpeg")) hasPlayer = true;
         return { code: 0 };
       }
+      if (bin === "python" && args[0] === "-c") return { code: 0, stdout: "" };
       if (bin !== python || !installed) throw new Error("Executable missing from inherited PATH");
-      if (args[0] === "-c") return { code: 0 };
-      if (args[1] === "check" && !checkWorks) return { code: 1, stdout: "" };
+      if (args[0] === "-c") return { code: 0, stdout: "PIXEL_HQ_PYTHON" };
+      if (args[1] === "check" && checkFailure) {
+        if (checkFailure instanceof Error) throw checkFailure;
+        return checkFailure;
+      }
       const status = args[1] === "check"
-        ? { status: "ok", platform: "win32", has_player: hasPlayer, has_ytdlp: hasPlayer }
+        ? {
+            status: "ok", platform: "win32", has_player: hasPlayer,
+            has_ytdlp: extractorCheckFailed ? null : hasPlayer,
+            check_error: extractorCheckFailed ? "Could not check yt-dlp (PermissionError)." : "",
+          }
         : playWorks ? { status: "playing", url: track, playing: true, history: [] } : null;
       return { code: status ? 0 : 1, stdout: status ? JSON.stringify(status) : "" };
     },
@@ -642,19 +654,38 @@ async function testWindowsSetupRecovery() {
   await cx.task;
   assert.deepEqual(installedPackages.at(-1), ["Gyan.FFmpeg", "yt-dlp.yt-dlp"]);
 
-  checkWorks = false;
+  hasPlayer = false;
+  extractorCheckFailed = true;
+  await music.checkDeps(cx);
+  assert.equal(music.depStatus.has_player, false);
+  assert.equal(music.depStatus.has_ytdlp, null);
+  click("⚡ Auto-Install (winget)");
+  await cx.task;
+  assert.deepEqual(installedPackages.at(-1), ["Gyan.FFmpeg"]);
+  assert.equal(music.depStatus.has_player, true);
+  extractorCheckFailed = false;
+
+  checkFailure = { code: 2, stdout: "", stderr: "python.exe: can't open file 'C:/Private/player.py': [Errno 2] No such file or directory" };
   await music.checkDeps(cx);
   assert.equal(music.depStatus.has_python, true);
   assert.equal(music.depStatus.has_player, null);
   click("⚡ Auto-Install (winget)");
   await cx.task;
-  assert.match(music.installMsg, /Python is available, but MusicBox could not check/);
-  assert.equal(installedPackages.length, 3);
-  click("🔄 Re-check");
-  await cx.task;
-  assert.ok(labels(music.render()).includes(music.installMsg));
-  assert.match(music.installMsg, /Try Re-check or manual setup/);
-  checkWorks = true;
+  assert.match(music.installMsg, /Python could not open MusicBox’s player\.py/);
+  assert.equal(installedPackages.length, 4);
+  for (const [result, expected] of [
+    [new Error("python took longer than 10 s and was stopped"), /timed out after 10 seconds/],
+    [{ code: 1, stdout: "", stderr: "Traceback...\nPermissionError: C:/Private/player.py" }, /PermissionError, exit code 1/],
+    [{ code: 0, stdout: "unrecognized output" }, /Python is available, but MusicBox could not check/],
+  ]) {
+    checkFailure = result;
+    click("🔄 Re-check");
+    await cx.task;
+    assert.ok(labels(music.render()).includes(music.installMsg));
+    assert.match(music.installMsg, expected);
+    assert.doesNotMatch(music.installMsg, /C:\/Private/);
+  }
+  checkFailure = null;
   click("🔄 Re-check");
   await cx.task;
   assert.ok(labels(music.render()).includes("Python, the audio player, and yt-dlp are already available."));
@@ -700,6 +731,7 @@ async function testMusicBoxSearchFlow() {
     setShared: (key, value) => values.set(key, value),
     settings: () => ({}),
     exec: async (bin, args) => {
+      if (args[0] === "-c") return { code: 0, stdout: "PIXEL_HQ_PYTHON" };
       const action = args[1];
       if (action === "check") return { code: 0, stdout: '{"status":"ok","has_player":true,"has_ytdlp":true}' };
       if (action === "play" || action === "status") {

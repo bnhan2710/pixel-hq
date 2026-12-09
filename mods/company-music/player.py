@@ -554,79 +554,91 @@ def stop_current_player(keep_queue=False):
         clear_queue()
         clear_state()
 
-def find_player_bin():
+def path_candidates(name):
+    path = os.environ.get("PATH", os.defpath)
+    for directory in path.split(os.pathsep):
+        candidate = shutil.which(name, path=directory or os.curdir)
+        if candidate:
+            yield candidate
+
+def find_runnable(candidates):
+    deadline = time.monotonic() + 4
+    checked = set()
+    for candidate, version_arg in candidates:
+        command = candidate if isinstance(candidate, list) else [candidate]
+        key = (os.path.normcase(os.path.abspath(command[0])), *command[1:])
+        if key in checked:
+            continue
+        checked.add(key)
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            break
+        try:
+            result = run_cmd([*command, version_arg], capture_output=True, timeout=min(3, remaining))
+            if result.returncode == 0 and result.stdout.strip():
+                return candidate
+        except (OSError, subprocess.SubprocessError):
+            pass
+    return None
+
+def player_candidates():
     for name in ("ffplay", "mpv"):
-        p = shutil.which(name)
-        if p:
-            return p
+        yield from path_candidates(name)
     if sys.platform == "win32":
-        candidates = [
+        locations = [
             os.path.expanduser(r"~\AppData\Local\Microsoft\WinGet\Links\ffplay.exe"),
             os.path.expanduser(r"~\AppData\Local\Microsoft\WinGet\Links\mpv.exe"),
             r"C:\Program Files\ffmpeg\bin\ffplay.exe",
             r"C:\ProgramData\chocolatey\bin\ffplay.exe",
             os.path.expanduser(r"~\scoop\shims\ffplay.exe"),
         ]
-        for path in candidates:
-            if os.path.isfile(path):
-                return path
+        yield from (path for path in locations if os.path.isfile(path))
         winget_pkgs = os.path.expanduser(r"~\AppData\Local\Microsoft\WinGet\Packages")
-        if os.path.isdir(winget_pkgs):
-            try:
-                for root, _dirs, files in os.walk(winget_pkgs):
-                    if "ffplay.exe" in files:
-                        path = os.path.join(root, "ffplay.exe")
-                        if os.path.isfile(path):
-                            return path
-            except Exception:
-                pass
+        for root, _dirs, files in os.walk(winget_pkgs):
+            if "ffplay.exe" in files:
+                yield os.path.join(root, "ffplay.exe")
     elif sys.platform == "darwin":
-        for path in ("/opt/homebrew/bin/ffplay", "/usr/local/bin/ffplay", "/opt/homebrew/bin/mpv", "/usr/local/bin/mpv"):
-            if os.path.isfile(path):
-                return path
-    return None
+        locations = ("/opt/homebrew/bin/ffplay", "/usr/local/bin/ffplay", "/opt/homebrew/bin/mpv", "/usr/local/bin/mpv")
+        yield from (path for path in locations if os.path.isfile(path))
 
-def find_ytdlp_bin():
-    p = shutil.which("yt-dlp")
-    if p:
-        return p
+def find_player_bin():
+    return find_runnable(
+        (path, "--version" if os.path.basename(path).lower() in ("mpv", "mpv.exe") else "-version")
+        for path in player_candidates()
+    )
+
+def ytdlp_candidates():
+    yield from path_candidates("yt-dlp")
     exe_name = "yt-dlp.exe" if sys.platform == "win32" else "yt-dlp"
-    scripts_dir = os.path.join(os.path.dirname(sys.executable), "Scripts" if sys.platform == "win32" else "bin")
-    cand = os.path.join(scripts_dir, exe_name)
-    if os.path.isfile(cand):
-        return cand
+    script_folder = "Scripts" if sys.platform == "win32" else "bin"
+    locations = [os.path.join(os.path.dirname(sys.executable), script_folder, exe_name)]
     try:
         import site
-        if hasattr(site, "USER_BASE") and site.USER_BASE:
-            cand = os.path.join(site.USER_BASE, "Scripts" if sys.platform == "win32" else "bin", exe_name)
-            if os.path.isfile(cand):
-                return cand
-    except Exception:
-        pass
-    if sys.platform == "win32":
-        candidates = [
-            os.path.expanduser(r"~\AppData\Local\Microsoft\WinGet\Links\yt-dlp.exe"),
-            os.path.expanduser(r"~\scoop\shims\yt-dlp.exe"),
-        ]
-        local_py = os.path.expanduser(r"~\AppData\Local\Programs\Python")
-        if os.path.isdir(local_py):
-            for entry in os.listdir(local_py):
-                c = os.path.join(local_py, entry, "Scripts", "yt-dlp.exe")
-                if os.path.isfile(c):
-                    return c
-        for path in candidates:
-            if os.path.isfile(path):
-                return path
-    elif sys.platform == "darwin":
-        for path in ("/opt/homebrew/bin/yt-dlp", "/usr/local/bin/yt-dlp"):
-            if os.path.isfile(path):
-                return path
-    try:
-        import yt_dlp
-        return [sys.executable, "-m", "yt_dlp"]
+        if getattr(site, "USER_BASE", None):
+            locations.append(os.path.join(site.USER_BASE, script_folder, exe_name))
     except ImportError:
         pass
-    return None
+    if sys.platform == "win32":
+        locations.extend((
+            os.path.expanduser(r"~\AppData\Local\Microsoft\WinGet\Links\yt-dlp.exe"),
+            os.path.expanduser(r"~\scoop\shims\yt-dlp.exe"),
+        ))
+    elif sys.platform == "darwin":
+        locations.extend(("/opt/homebrew/bin/yt-dlp", "/usr/local/bin/yt-dlp"))
+    yield from (path for path in locations if os.path.isfile(path))
+    if sys.platform == "win32":
+        local_py = os.path.expanduser(r"~\AppData\Local\Programs\Python")
+        try:
+            for entry in os.listdir(local_py):
+                candidate = os.path.join(local_py, entry, "Scripts", exe_name)
+                if os.path.isfile(candidate):
+                    yield candidate
+        except OSError:
+            pass
+    yield [sys.executable, "-m", "yt_dlp"]
+
+def find_ytdlp_bin():
+    return find_runnable((candidate, "--version") for candidate in ytdlp_candidates())
 
 def is_extractor_url(url):
     u = url.lower()
@@ -1504,14 +1516,23 @@ def cmd_toggle():
         return cmd_pause()
     return current
 
+def check_dependency(name, finder):
+    try:
+        return finder(), None
+    except (OSError, RuntimeError) as exc:
+        reason = type(exc).__name__
+        log_debug(f"Could not check {name} ({reason})")
+        return None, f"Could not check {name} ({reason})."
+
 def cmd_check():
-    player_bin = find_player_bin()
-    yt_dlp = find_ytdlp_bin()
+    player_bin, player_error = check_dependency("the audio player", find_player_bin)
+    yt_dlp, extractor_error = check_dependency("yt-dlp", find_ytdlp_bin)
     return {
         "status": "ok",
-        "has_player": bool(player_bin),
+        "has_player": None if player_error else bool(player_bin),
         "player": player_bin,
-        "has_ytdlp": bool(yt_dlp),
+        "has_ytdlp": None if extractor_error else bool(yt_dlp),
+        "check_error": " ".join(error for error in (player_error, extractor_error) if error),
         "volume": read_volume(),
         "platform": sys.platform
     }

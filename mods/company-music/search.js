@@ -1,4 +1,4 @@
-import { div } from "gpui-kit";
+import { div, svg } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
 import { MONO, formatTime } from "./ui.js";
 
@@ -77,7 +77,7 @@ export function renderSearchResults(self, t, music) {
             .border_color("#313244")
             .items_center()
             .gap(8)
-            .child(div().text_size(11).child("⏳"))
+            .child(svg("mods/company-music/hourglass.svg").size(12).text_color("#cdd6f4"))
             .child(div().text_size(10.5).text_color("#cdd6f4").child(`Searching ${sourceLabel}...`))
         )
       )
@@ -209,7 +209,7 @@ export function renderSearchResults(self, t, music) {
                           .font_family(MONO)
                           .font_bold()
                           .text_color(active && isPlaying ? "#a6e3a1" : "#cdd6f4")
-                          .child(active && isPlaying ? "● PLAYING" : "▶ PLAY")
+                          .child(h_flex().gap(3).items_center().child(svg(`mods/company-music/${active && isPlaying ? "dot" : "play"}.svg`).size(9)).child(div().child(active && isPlaying ? "PLAYING" : "PLAY")))
                       )
                   );
               })

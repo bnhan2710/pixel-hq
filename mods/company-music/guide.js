@@ -297,9 +297,11 @@ export function renderSetupGuide(self, t) {
                       )
                       .flex()
                       .items_center()
+                      .gap(6)
                       .font_bold()
                       .text_size(11)
-                      .child(isInstalling ? `⏳ Installing (${pmLabel})...` : isChecking ? "⏳ Working…" : `⚡ Auto-Install (${pmLabel})`)
+                      .child(svg(`mods/company-music/${isInstalling || isChecking ? "hourglass" : "bolt"}.svg`).size(12))
+                      .child(isInstalling ? `Installing (${pmLabel})...` : isChecking ? "Working…" : `Auto-Install (${pmLabel})`)
                   ))
                   .child(
                     div()

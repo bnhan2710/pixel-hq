@@ -749,7 +749,7 @@ async function testWindowsSetupRecovery() {
   const finishRecheck = pauseRegistry();
   click("🔄 Re-check");
   assert.ok(labels(music.render()).includes("Checking Python and audio dependencies…"));
-  assert.equal(findButton(music.render(), "⚡ Auto-Install (winget)"), undefined);
+  assert.equal(findButton(music.render(), "Auto-Install (winget)"), undefined);
   finishRecheck();
   await cx.task;
   assert.match(music.installMsg, /Python 3\.7 or later was not found/);
@@ -758,7 +758,7 @@ async function testWindowsSetupRecovery() {
   assert.match(music.error, /Could not start audio player/);
   click("SETUP GUIDE →");
   const finishAutoCheck = pauseRegistry();
-  click("⚡ Auto-Install (winget)");
+  click("Auto-Install (winget)");
   assert.ok(labels(music.render()).includes("Checking Python and audio dependencies…"));
   assert.equal(installedPackages.length, 0);
   finishAutoCheck();
@@ -773,7 +773,7 @@ async function testWindowsSetupRecovery() {
 
   await music.play(track, null, cx);
   click("SETUP GUIDE →");
-  click("⚡ Auto-Install (winget)");
+  click("Auto-Install (winget)");
   await cx.task;
   assert.match(music.installMsg, /already available/);
   click("Continue →");
@@ -794,7 +794,7 @@ async function testWindowsSetupRecovery() {
   assert.match(terminalCommand, /powershell\.exe.*-NoProfile/);
   assert.match(terminalCommand, /Gyan\.FFmpeg/);
   assert.doesNotMatch(terminalCommand, /Python\.Python/);
-  click("⚡ Auto-Install (winget)");
+  click("Auto-Install (winget)");
   await cx.task;
   assert.deepEqual(installedPackages.at(-1), ["Gyan.FFmpeg", "yt-dlp.yt-dlp"]);
 
@@ -803,7 +803,7 @@ async function testWindowsSetupRecovery() {
   await music.checkDeps(cx);
   assert.equal(music.depStatus.has_player, false);
   assert.equal(music.depStatus.has_ytdlp, null);
-  click("⚡ Auto-Install (winget)");
+  click("Auto-Install (winget)");
   await cx.task;
   assert.deepEqual(installedPackages.at(-1), ["Gyan.FFmpeg"]);
   assert.equal(music.depStatus.has_player, true);
@@ -819,14 +819,14 @@ async function testWindowsSetupRecovery() {
   assert.equal(downloadCount, 0);
   assert.equal(installedPackages.length, 4);
   downloadFails = true;
-  click("⚡ Auto-Install (winget)");
+  click("Auto-Install (winget)");
   await cx.task;
   assert.match(music.installMsg, /Could not restore MusicBox’s player\.py/);
   assert.equal(recoveredPlayer, null);
   assert.equal(installedPackages.length, 4);
   downloadFails = false;
   hasPlayer = false;
-  click("⚡ Auto-Install (winget)");
+  click("Auto-Install (winget)");
   await cx.task;
   assert.equal(downloadCount, 2);
   assert.equal(recoveredPlayer, playerSource.toString());
@@ -861,7 +861,7 @@ async function testWindowsSetupRecovery() {
   playerMissing = true;
   recoveredPlayer = null;
   hasPlayer = false;
-  click("⚡ Auto-Install (winget)");
+  click("Auto-Install (winget)");
   await cx.task;
   assert.deepEqual(installedPackages.slice(-2), [["Python.Python.3.13"], ["Gyan.FFmpeg", "yt-dlp.yt-dlp"]]);
   assert.equal(downloadCount, 3);
@@ -870,7 +870,7 @@ async function testWindowsSetupRecovery() {
   recoveredPlayer = "import sys\n";
   await music.checkDeps(cx);
   const packageCalls = installedPackages.length;
-  click("⚡ Auto-Install (winget)");
+  click("Auto-Install (winget)");
   await cx.task;
   assert.equal(downloadCount, 4);
   assert.equal(installedPackages.length, packageCalls);
@@ -888,7 +888,7 @@ async function testWindowsSetupRecovery() {
   assert.match(readFileSync(new URL("../mods/company-music/main.js", import.meta.url), "utf8"), /from "\.\/setup\.js";/, "main.js must import the setup-flow helpers it delegates to");
   await music.checkDeps(cx);
   assert.equal(music.depStatus.has_winget, false);
-  click("⚡ Auto-Install (direct download)");
+  click("Auto-Install (direct download)");
   await cx.task;
   assert.deepEqual(installedPackages.slice(-2), [["python"], ["ffmpeg", "yt-dlp"]]);
   assert.equal(music.depStatus.has_player, true);
@@ -902,7 +902,7 @@ async function testWindowsSetupRecovery() {
   installScriptFails = true;
   installed = false;
   await music.checkDeps(cx);
-  click("⚡ Auto-Install (direct download)");
+  click("Auto-Install (direct download)");
   await cx.task;
   assert.match(music.installMsg, /Automatic installation failed\. Use the setup guide to install manually\. Setup log kept at .*\.music-install-.*\.log\./);
   assert.equal(installLogRemovals, removalsBefore);
@@ -1083,7 +1083,7 @@ async function testMusicBoxSearchFlow() {
   const labels = (node) => typeof node === "string"
     ? [node]
     : (Array.isArray(node) ? node : node?._children ?? []).flatMap(labels);
-  const installLabel = "⚡ INSTALL YT-DLP";
+  const installLabel = "INSTALL YT-DLP";
   const url = "https://www.youtube.com/watch?v=vinahouse";
   for (const error of [
     "The yt-dlp extractor could not resolve the stream.",

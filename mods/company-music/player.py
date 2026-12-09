@@ -561,8 +561,8 @@ def path_candidates(name):
         if candidate:
             yield candidate
 
-def find_runnable(candidates):
-    deadline = time.monotonic() + 4
+def find_runnable(candidates, budget=4, command_timeout=3):
+    deadline = time.monotonic() + budget
     checked = set()
     for candidate, version_arg in candidates:
         command = candidate if isinstance(candidate, list) else [candidate]
@@ -574,7 +574,7 @@ def find_runnable(candidates):
         if remaining <= 0:
             break
         try:
-            result = run_cmd([*command, version_arg], capture_output=True, timeout=min(3, remaining))
+            result = run_cmd([*command, version_arg], capture_output=True, timeout=min(command_timeout, remaining))
             if result.returncode == 0 and result.stdout.strip():
                 return candidate
         except (OSError, subprocess.SubprocessError):
@@ -638,7 +638,7 @@ def ytdlp_candidates():
     yield [sys.executable, "-m", "yt_dlp"]
 
 def find_ytdlp_bin():
-    return find_runnable((candidate, "--version") for candidate in ytdlp_candidates())
+    return find_runnable(((candidate, "--version") for candidate in ytdlp_candidates()), budget=10, command_timeout=6)
 
 def is_extractor_url(url):
     u = url.lower()

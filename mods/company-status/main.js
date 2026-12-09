@@ -55,6 +55,8 @@ function isMusicBoxDisabled() {
 }
 
 let detectedPythonBin = null;
+const PLAYER_BLOB = "003c3d308c5ff91551def608348f50ca600770c2";
+const PLAYER_RECOVERY_FILE = `pixel-hq/musicbox/${PLAYER_BLOB}/player.py`;
 
 function pathFromAppHome(path, home = appHome()) {
   if (/^[a-z]:[\\/]|^\\\\/i.test(home)) {
@@ -70,9 +72,11 @@ async function windowsPythonPaths() {
   return result?.stdout?.trim().split(/\r?\n/).filter(Boolean) ?? [];
 }
 
-async function probePython(candidates) {
+async function probePython(candidates, isWindows) {
+  const platformCheck = isWindows ? " and sys.platform == 'win32'" : "";
+  const script = `import sys; sys.stdout.write('PIXEL_HQ_PYTHON' if sys.version_info >= (3, 7)${platformCheck} else '')`;
   for (const bin of candidates) {
-    const result = await exec(bin, ["-c", "import sys; sys.stdout.write('PIXEL_HQ_PYTHON' if sys.version_info >= (3, 7) else '')"], { on: null, timeout: 4000 }).catch(() => null);
+    const result = await exec(bin, ["-c", script], { on: null, timeout: 4000 }).catch(() => null);
     if (result?.code === 0 && result.stdout?.trim().endsWith("PIXEL_HQ_PYTHON")) return bin;
   }
   return null;
@@ -85,9 +89,9 @@ async function getPythonBin() {
   const isMac = platform === "macos";
   const candidates = isWin ? ["python", "py", "python3"] : ["python3", "python"];
   if (isMac) candidates.unshift("/opt/homebrew/bin/python3", "/usr/local/bin/python3");
-  detectedPythonBin = await probePython(candidates);
+  detectedPythonBin = await probePython(candidates, isWin);
   if (!detectedPythonBin && isWin) {
-    detectedPythonBin = await probePython(await windowsPythonPaths());
+    detectedPythonBin = await probePython(await windowsPythonPaths(), true);
   }
   return detectedPythonBin;
 }
@@ -96,7 +100,16 @@ async function runPlayer(args, timeout = 15000) {
   const bin = await getPythonBin();
   if (!bin) return null;
   const script = pathFromAppHome("mods/company-music/player.py");
-  const r = await exec(bin, [script, ...args], { on: null, timeout }).catch(() => null);
+  const options = { on: null, timeout };
+  let r = await exec(bin, [script, ...args], options).catch(() => null);
+  if (/can't open file[^\r\n]*\[Errno 2\]/i.test(r?.stderr || "")) {
+    const recoveryPath = pathFromAppHome(PLAYER_RECOVERY_FILE);
+    const source = await readTextFile(recoveryPath).catch(() => null);
+    if (source?.startsWith("import ") && source.includes("\ndef cmd_check():") &&
+        source.trimEnd().endsWith('if __name__ == "__main__":\n    main()')) {
+      r = await exec(bin, [recoveryPath, ...args], options).catch(() => null);
+    }
+  }
   if (!r?.stdout) return null;
   try {
     return JSON.parse(r.stdout.trim().split("\n").pop());

@@ -10,7 +10,7 @@ const SEARCH_SOURCE_KEY = "pixel-hq.music-search.source";
 const SEARCH_STATE_KEY = "pixel-hq.music-search";
 const SEARCH_LIMIT = 8;
 const INSTALL_TIMEOUT = 600000;
-const DEPENDENCY_CHECK_TIMEOUT = 10000;
+const DEPENDENCY_CHECK_TIMEOUT = 16000;
 const INSTALL_EXIT_MARKER = "PIXEL_HQ_INSTALL_EXIT=";
 const INSTALLER_NAMES = { macos: "Homebrew", linux: "system package manager", windows: "WinGet" };
 const DEPENDENCIES = { python: "has_python", ffmpeg: "has_player", "yt-dlp": "has_ytdlp" };
@@ -187,6 +187,9 @@ async function syncSettingsVisibility(disabled) {
 }
 
 let detectedPythonBin = null;
+const PLAYER_FILE = "mods/company-music/player.py";
+const PLAYER_BLOB = "003c3d308c5ff91551def608348f50ca600770c2";
+const PLAYER_RECOVERY_FILE = `pixel-hq/musicbox/${PLAYER_BLOB}/player.py`;
 
 function pathFromAppHome(path, home = appHome()) {
   if (/^[a-z]:[\\/]|^\\\\/i.test(home)) {
@@ -202,9 +205,11 @@ async function windowsPythonPaths() {
   return result?.stdout?.trim().split(/\r?\n/).filter(Boolean) ?? [];
 }
 
-async function probePython(candidates) {
+async function probePython(candidates, isWindows) {
+  const platformCheck = isWindows ? " and sys.platform == 'win32'" : "";
+  const script = `import sys; sys.stdout.write('PIXEL_HQ_PYTHON' if sys.version_info >= (3, 7)${platformCheck} else '')`;
   for (const bin of candidates) {
-    const result = await exec(bin, ["-c", "import sys; sys.stdout.write('PIXEL_HQ_PYTHON' if sys.version_info >= (3, 7) else '')"], { on: null, timeout: 4000 }).catch(() => null);
+    const result = await exec(bin, ["-c", script], { on: null, timeout: 4000 }).catch(() => null);
     if (result?.code === 0 && result.stdout?.trim().endsWith("PIXEL_HQ_PYTHON")) return bin;
   }
   return null;
@@ -217,16 +222,49 @@ async function getPythonBin() {
   const isMac = platform === "macos";
   const candidates = isWin ? ["python", "py", "python3"] : ["python3", "python"];
   if (isMac) candidates.unshift("/opt/homebrew/bin/python3", "/usr/local/bin/python3");
-  detectedPythonBin = await probePython(candidates);
+  detectedPythonBin = await probePython(candidates, isWin);
   if (!detectedPythonBin && isWin) {
-    detectedPythonBin = await probePython(await windowsPythonPaths());
+    detectedPythonBin = await probePython(await windowsPythonPaths(), true);
   }
   return detectedPythonBin;
 }
 
-function execPlayer(bin, args, timeout) {
-  const script = pathFromAppHome("mods/company-music/player.py");
-  return exec(bin, [script, ...args], { on: null, timeout });
+function playerFileNotFound(result) {
+  return /can't open file[^\r\n]*\[Errno 2\]/i.test(result?.stderr || "");
+}
+
+function isCompletePlayerSource(source) {
+  return source?.startsWith("import ") && source.includes("\ndef cmd_check():") &&
+    source.trimEnd().endsWith('if __name__ == "__main__":\n    main()');
+}
+
+async function execPlayer(bin, args, timeout) {
+  const options = { on: null, timeout };
+  const result = await exec(bin, [pathFromAppHome(PLAYER_FILE), ...args], options);
+  if (!playerFileNotFound(result)) return result;
+  const recoveryPath = pathFromAppHome(PLAYER_RECOVERY_FILE);
+  if (!isCompletePlayerSource(await readTextFile(recoveryPath).catch(() => null))) return result;
+  return exec(bin, [recoveryPath, ...args], options);
+}
+
+async function restorePlayerFile() {
+  const target = pathFromAppHome(PLAYER_RECOVERY_FILE);
+  const previous = await readTextFile(target);
+  if (isCompletePlayerSource(previous)) return;
+  const response = await fetch(`https://api.github.com/repos/bnhan2710/pixel-hq/git/blobs/${PLAYER_BLOB}`, {
+    headers: { Accept: "application/vnd.github.raw+json", "User-Agent": "Pixel-HQ-Updater" },
+  }).catch(() => null);
+  if (!response) return "Could not reach GitHub.";
+  if (!response.ok) return `GitHub returned HTTP ${response.status}.`;
+  const source = await response.text();
+  if (!isCompletePlayerSource(source)) {
+    return "GitHub returned an invalid player file.";
+  }
+  try {
+    await writeTextFile(target, source, previous);
+  } catch (error) {
+    if (await readTextFile(target) !== source) throw error;
+  }
 }
 
 function readPlayerResponse(result) {
@@ -248,9 +286,6 @@ function describeCheckFailure(result) {
     return `The MusicBox dependency check timed out after ${DEPENDENCY_CHECK_TIMEOUT / 1000} seconds. Click Re-check.`;
   }
   if (/can't open file/i.test(result?.stderr || "")) {
-    if (/\[Errno 2\]/i.test(result.stderr)) {
-      return "MusicBox’s player.py is missing. Update or reinstall Pixel HQ, then click Re-check.";
-    }
     if (/\[Errno (13|1)\]/i.test(result.stderr)) {
       return "Python does not have permission to read MusicBox’s player.py. Check the file permissions, then click Re-check.";
     }
@@ -507,6 +542,7 @@ shift
       msg: setup.ytDlpOnly ? "Verifying yt-dlp installation..." : "Verifying audio dependencies..."
     });
     let nextPackages = [];
+    let repairPlayer = false;
     try {
       const deps = await this.checkDeps(cx);
       if (shared(SETUP_KEY)?.logPath !== setup.logPath) return;
@@ -526,16 +562,10 @@ shift
         else this.showGuide = true;
       } else if (packages.includes("python")) {
         nextPackages = missingPackages(deps);
+        repairPlayer = deps.player_file_missing;
       }
       if (installed && !setup.ytDlpOnly && !nextPackages.length && deps.has_player) {
-        const message = "Audio engine is ready.";
-        this.installSuccess = message;
-        cx.timer?.after(4000, (cx) => {
-          if (this.installSuccess === message) {
-            this.installSuccess = null;
-            cx.notify();
-          }
-        });
+        this.showInstallSuccess("Audio engine is ready.", cx);
       }
     } finally {
       if (shared(SETUP_KEY)?.logPath === setup.logPath) {
@@ -544,7 +574,18 @@ shift
         cx.notify();
       }
     }
-    if (nextPackages.length) await this.installDependencies(setup.platform, nextPackages, false, cx);
+    if (repairPlayer) await this.runAutoInstall(setup.platform, cx);
+    else if (nextPackages.length) await this.installDependencies(setup.platform, nextPackages, false, cx);
+  }
+
+  showInstallSuccess(message, cx) {
+    this.installSuccess = message;
+    cx.timer?.after(4000, (cx) => {
+      if (this.installSuccess === message) {
+        this.installSuccess = null;
+        cx.notify();
+      }
+    });
   }
 
   async syncStatus(cx) {
@@ -568,8 +609,12 @@ shift
     const res = result?.code === 0 ? readPlayerResponse(result) : null;
     const isCapability = (value) => value === true || value === false || value === null;
     if (res?.status !== "ok" || !isCapability(res.has_player) || !isCapability(res.has_ytdlp)) {
-      const checkError = python ? describeCheckFailure(result) : null;
-      this.depStatus = { has_python: Boolean(python), has_player: null, has_ytdlp: null, check_error: checkError };
+      const playerFileMissing = playerFileNotFound(result) &&
+        await readTextFile(pathFromAppHome(PLAYER_FILE)).catch(() => undefined) === null;
+      const checkError = playerFileMissing
+        ? "MusicBox’s player.py is missing. Click Auto-Install to restore it."
+        : python ? describeCheckFailure(result) : null;
+      this.depStatus = { has_python: Boolean(python), has_player: null, has_ytdlp: null, check_error: checkError, player_file_missing: playerFileMissing };
       this.showGuide = true;
       if (checkError) this.installMsg = checkError;
       if (cx) cx.notify();
@@ -791,14 +836,34 @@ else exit 1; fi`;
       return;
     }
 
-    const deps = await this.checkDeps(cx, this.showGuide);
+    let deps = await this.checkDeps(cx, this.showGuide);
     if (this.installing) return;
+
+    const restorePlayer = deps.player_file_missing;
+    if (restorePlayer) {
+      this.installMsg = "Restoring MusicBox’s player.py…";
+      cx.notify();
+      const failure = await restorePlayerFile().catch(() => "Check write access to the Herdr app folder.");
+      if (failure) {
+        this.installMsg = `Could not restore MusicBox’s player.py. ${failure} Try Auto-Install again.`;
+        cx.notify();
+        return;
+      }
+      deps = await this.checkDeps(cx);
+      if (deps.player_file_missing) {
+        this.installMsg = "MusicBox’s player.py could not be opened after repair. Check the Herdr app home path, then click Re-check.";
+        cx.notify();
+        return;
+      }
+      if (this.installing) return;
+    }
 
     const packages = missingPackages(deps);
     if (packages.length) {
       await this.installDependencies(targetOs, packages, false, cx);
     } else {
       this.installMsg = dependencyStatusMessage(deps);
+      if (restorePlayer && deps.has_player) this.showInstallSuccess("MusicBox was restored. Audio engine is ready.", cx);
       cx.notify();
     }
   }
@@ -1018,7 +1083,7 @@ else exit 1; fi`;
     const isInstalling = Boolean(setup?.installing);
     const isChecking = this.setupChecking && !isInstalling;
     const setupBusy = isChecking || isInstalling;
-    const showAutoInstall = setupBusy || !this.depStatus?.check_error || missingPackages(this.depStatus).length > 0;
+    const showAutoInstall = setupBusy || !this.depStatus?.check_error || this.depStatus?.player_file_missing || missingPackages(this.depStatus).length > 0;
     const installMsg = setup?.logPath ? setup.msg : this.installMsg || setup?.msg;
 
     const copyBtn = (cmd, label) => {
@@ -1299,7 +1364,7 @@ else exit 1; fi`;
                       .items_center()
                       .font_bold()
                       .text_size(11)
-                      .child(isInstalling ? `⏳ Installing (${pmLabel})...` : isChecking ? "⏳ Checking…" : `⚡ Auto-Install (${pmLabel})`)
+                      .child(isInstalling ? `⏳ Installing (${pmLabel})...` : isChecking ? "⏳ Working…" : `⚡ Auto-Install (${pmLabel})`)
                   ))
                   .child(
                     div()

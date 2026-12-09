@@ -1143,6 +1143,15 @@ def test_checks_require_working_executables():
          ]) as run:
         assert player.find_player_bin() == "mpv"
         assert [call.args[0] for call in run.call_args_list] == [["ffplay", "-version"], ["mpv", "--version"]]
+
+    def slow_portable_extractor(args, *, timeout, **kwargs):
+        if timeout < 4:
+            raise subprocess.TimeoutExpired(args, timeout)
+        return SimpleNamespace(returncode=0, stdout=b"2026.12.06")
+
+    with patch.object(player, "ytdlp_candidates", return_value=iter(("yt-dlp.exe",))), \
+         patch.object(player, "run_cmd", side_effect=slow_portable_extractor):
+        assert player.find_ytdlp_bin() == "yt-dlp.exe"
     print("PASS: Broken or unresponsive executables are skipped in favor of working candidates")
 
 def main():

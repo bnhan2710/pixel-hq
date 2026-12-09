@@ -76,7 +76,7 @@ async function updateHarness(source, options = {}, state = new Map(), files = ne
         tree: [versionFile, modFile, mainFile, ...(options.music ? musicFiles : [])].map(path => ({ type: "blob", path })),
       }, url);
       if (options.hang && url.includes("raw.githubusercontent.com")) return new Promise(() => {});
-      if (!options.missingFile && url.endsWith(`/${commitRef}/${mainFile}`)) return response("updated main", url);
+      if (!options.missingFile && url.endsWith(`/${commitRef}/${mainFile}`)) return response(options.mainImportsHelpers ? 'import { x } from "./helpers.js";' : "updated main", url);
       if (url.endsWith(`/${commitRef}/${modFile}`)) return response("updated updater", url);
       if (options.linked && linkedFiles.some(file => url.endsWith(`/${commitRef}/${file}`))) return response("linked sessions", url);
       if (options.music && musicFiles.some(file => url.endsWith(`/${commitRef}/${file}`))) {
@@ -219,6 +219,11 @@ async function testUpdateBehavior(source) {
   await incomplete.mod.executePixelHqUpdate(incomplete.cx);
   assert.deepEqual(incomplete.writes, []);
   assert.match(incomplete.notifications.at(-1).body, /missing MusicBox’s player\.py/);
+
+  const missingImport = await updateHarness(source, { fallback: true, mainImportsHelpers: true });
+  await missingImport.mod.executePixelHqUpdate(missingImport.cx);
+  assert.deepEqual(missingImport.writes, []);
+  assert.match(missingImport.notifications.at(-1).body, /incomplete.*Missing: mods\/company-agents\/helpers\.js/);
 
   const installed = { version: "1.8.5", notes: "Reset the office immediately." };
   const upgrade = await updateHarness(source, {}, new Map(), new Map([[`/app/${versionFile}`, JSON.stringify(installed)]]));
@@ -364,6 +369,26 @@ async function runTests() {
   assert.ok(agentsUpdaterSrc.includes("Updating Pixel HQ..."), "updater must notify updating in background");
   assert.ok(agentsUpdaterSrc.includes("Pixel HQ updated!"), "updater must notify updated on completion");
   console.log("PASS: company-agents/updater.js exports background check & execute without modal or progress window");
+
+  const listedMatch = agentsUpdaterSrc.match(/const PIXEL_HQ_FILES = \[([\s\S]*?)\n\]/);
+  assert.ok(listedMatch, "PIXEL_HQ_FILES must be present");
+  const listedFiles = new Set([...listedMatch[1].matchAll(/"([^"]+)"/g)].map((m) => m[1]));
+  const shippedFiles = [];
+  const walkShipped = (dir) => {
+    for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+      const full = path.join(dir, entry.name);
+      if (entry.isDirectory()) {
+        if (entry.name !== "__pycache__") walkShipped(full);
+      } else {
+        const rel = path.relative(path.join(__dirname, ".."), full).split(path.sep).join("/");
+        if (rel.endsWith(".png") || rel.endsWith("README.md") || rel.endsWith(".pyc") || rel === versionFile) continue;
+        shippedFiles.push(rel);
+      }
+    }
+  };
+  for (const top of ["layouts", "mods", "themes"]) walkShipped(path.join(__dirname, "..", top));
+  assert.deepEqual(shippedFiles.sort(), [...listedFiles].sort(), "PIXEL_HQ_FILES must list every shipped file (fallback updates rely on it)");
+  console.log("PASS: PIXEL_HQ_FILES lists every shipped file");
 
   for (const mod of ["company-agents", "company-music", "company-status"]) {
     const dir = path.resolve(__dirname, `../mods/${mod}`);

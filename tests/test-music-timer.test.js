@@ -23,7 +23,7 @@ function runModule(code, context) {
 
 function musicRawSource() {
   const read = (name) => readFileSync(new URL(`../mods/company-music/${name}`, import.meta.url), "utf8");
-  return ["deps.js", "ui.js", "guide.js", "search.js", "main.js"]
+  return ["deps.js", "ui.js", "guide.js", "search.js", "setup.js", "main.js"]
     .filter((name) => existsSync(new URL(`../mods/company-music/${name}`, import.meta.url)))
     .map((name) => read(name))
     .join("\n");

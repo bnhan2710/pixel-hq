@@ -205,6 +205,7 @@ async function testMacAutoInstall() {
   assert.equal(reopened.depStatus.has_python, true);
   assert.equal(reopened.showGuide, false);
   assert.equal(reopened.installing, false);
+  assert.equal(reopened.installSuccess, "Audio engine is ready.");
   finishInstall();
   await install;
   assert.equal(music.installing, false);
@@ -216,7 +217,7 @@ async function testMacAutoInstall() {
   assert.deepEqual(installed, ["python", "yt-dlp"]);
   assert.equal(music.installing, false);
   assert.equal(music.installSuccess, "yt-dlp installed successfully!");
-  assert.deepEqual(timers, [4000]);
+  assert.deepEqual(timers, [4000, 4000]);
 
   dependenciesReady = false;
   brewExitCode = 1;
@@ -506,6 +507,7 @@ async function testWindowsSetupRecovery() {
   let checkWorks = true;
   let playWorks = false;
   let terminalCommand;
+  let registryLookup;
   const installedPackages = [];
   const context = {
     View: class {},
@@ -526,6 +528,7 @@ async function testWindowsSetupRecovery() {
       if (bin === "powershell.exe") {
         const script = args.at(-1);
         if (script.includes("PythonCore")) {
+          if (registryLookup) await registryLookup;
           return { code: 0, stdout: installed ? `${python}\r\n` : "" };
         }
         if (script.includes("Start-Process")) {
@@ -572,21 +575,44 @@ async function testWindowsSetupRecovery() {
     assert.equal(typeof button, "function", `Expected ${label} to be available`);
     return button(null, cx);
   };
+  const labels = (node) => typeof node === "string"
+    ? [node]
+    : (Array.isArray(node) ? node : node?._children ?? []).flatMap(labels);
+  const pauseRegistry = () => {
+    let release;
+    registryLookup = new Promise((resolve) => { release = resolve; });
+    return () => {
+      registryLookup = null;
+      release();
+    };
+  };
 
   await music.checkDeps(cx);
   assert.equal(music.depStatus.has_python, false);
   assert.equal(music.showGuide, true);
+  const finishRecheck = pauseRegistry();
+  click("🔄 Re-check");
+  assert.ok(labels(music.render()).includes("Checking Python and audio dependencies…"));
+  assert.equal(findButton(music.render(), "⚡ Auto-Install (winget)"), undefined);
+  finishRecheck();
+  await cx.task;
+  assert.match(music.installMsg, /Python 3\.7 or later was not found/);
   click("Skip →");
   await music.play(track, null, cx);
   assert.match(music.error, /Could not start audio player/);
   click("SETUP GUIDE →");
+  const finishAutoCheck = pauseRegistry();
   click("⚡ Auto-Install (winget)");
+  assert.ok(labels(music.render()).includes("Checking Python and audio dependencies…"));
+  assert.equal(installedPackages.length, 0);
+  finishAutoCheck();
   await cx.task;
   assert.equal(installed, true);
   assert.deepEqual(installedPackages, [["Python.Python.3.13"], ["Gyan.FFmpeg", "yt-dlp.yt-dlp"]]);
   assert.equal(music.depStatus.has_python, true);
   assert.equal(music.showGuide, false);
   assert.equal(music.installing, false);
+  assert.equal(music.installSuccess, "Audio engine is ready.");
   assert.equal(values.get("pixel-hq.music").error, null);
 
   await music.play(track, null, cx);
@@ -594,7 +620,7 @@ async function testWindowsSetupRecovery() {
   click("⚡ Auto-Install (winget)");
   await cx.task;
   assert.match(music.installMsg, /already available/);
-  click("Skip →");
+  click("Continue →");
   playWorks = true;
   await music.play(track, null, cx);
   assert.equal(values.get("pixel-hq.music").playing, true);
@@ -624,12 +650,20 @@ async function testWindowsSetupRecovery() {
   await cx.task;
   assert.match(music.installMsg, /Python is available, but MusicBox could not check/);
   assert.equal(installedPackages.length, 3);
+  click("🔄 Re-check");
+  await cx.task;
+  assert.ok(labels(music.render()).includes(music.installMsg));
+  assert.match(music.installMsg, /Try Re-check or manual setup/);
+  checkWorks = true;
+  click("🔄 Re-check");
+  await cx.task;
+  assert.ok(labels(music.render()).includes("Python, the audio player, and yt-dlp are already available."));
 
   installed = false;
   await music.play(track, null, cx);
   assert.equal(music.depStatus.has_python, false);
   assert.equal(music.showGuide, true);
-  console.log("PASS: Windows MusicBox discovers and uses Windows Python with a WSL terminal, and installs only missing dependencies");
+  console.log("PASS: Windows setup shows immediate click feedback, announces results and errors, and uses Windows Python with a WSL terminal");
 }
 
 async function testMusicBoxSearchFlow() {

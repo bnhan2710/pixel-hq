@@ -109,6 +109,10 @@ ${commands}
 exit $status`;
 }
 
+function needsYtDlp(error) {
+  return typeof error === "string" && (error.startsWith("yt-dlp is required") || error.startsWith("Music search needs yt-dlp."));
+}
+
 const notch = (c, [l, r, t, b]) => [
   div().absolute().left(l + 2).right(r + 2).top(t).bottom(b).bg(c),
   div().absolute().left(l).right(r).top(t + 2).bottom(b + 2).bg(c),
@@ -596,7 +600,7 @@ else exit 1; fi`;
     const val = this.urlInput?.value?.()?.trim();
     const playableUrl = normalizePlayableUrl(val);
     const music = shared("pixel-hq.music");
-    const failedTrackUrl = music?.status === "error" && music?.error?.includes("yt-dlp")
+    const failedTrackUrl = music?.status === "error" && needsYtDlp(music.error)
       ? normalizePlayableUrl(music?.url)
       : null;
     const retryPlayUrl = playableUrl || failedTrackUrl;
@@ -1504,9 +1508,11 @@ else exit 1; fi`;
     const missingYtDlp = Boolean(this.depStatus && !this.depStatus.has_ytdlp);
     const rawError = this.error || this.searchError || music.error;
     const isStalePlayerError = Boolean(this.depStatus?.has_player && rawError && rawError.includes("Neither ffplay nor mpv"));
-    const isStaleYtDlpError = Boolean(this.depStatus?.has_ytdlp && rawError && rawError.includes("yt-dlp"));
+    const isStaleYtDlpError = this.depStatus?.has_ytdlp && needsYtDlp(rawError);
     const activeError = this.volumeError || ((isStalePlayerError || isStaleYtDlpError) ? null : rawError);
     const needsSetupGuide = missingPlayer || activeError === PLAYER_START_ERROR;
+    const showYtDlpInstall = !this.depStatus?.has_ytdlp && (needsYtDlp(activeError) ||
+      activeError?.startsWith("Could not install yt-dlp.") || activeError?.startsWith("yt-dlp installation timed out."));
     const isMusicHidden = isMusicBoxHidden();
     const inputVal = this.urlInput?.value?.()?.trim() || "";
     const isUrlInput = Boolean(normalizePlayableUrl(inputVal));
@@ -1786,7 +1792,7 @@ else exit 1; fi`;
                 .child(div().text_size(10).child(this.installing ? "⏳" : "⚠️"))
                 .child(div().font_bold().text_size(10.5).text_color(this.installing ? "#f9e2af" : "#f38ba8").child(this.installing ? "INSTALLING AUDIO EXTRACTOR..." : this.searchError && !this.error && !music.error ? "SEARCH NOTICE" : "AUDIO PLAYER ERROR"))
                 .child(div().flex_1())
-                .when(Boolean((activeError && activeError.includes("yt-dlp")) || this.installing), (headEl) =>
+                .when(Boolean(showYtDlpInstall || this.installing), (headEl) =>
                   headEl.child(
                     div()
                       .when(this.installing, (b) =>

@@ -1060,6 +1060,35 @@ def test_22_linux_prefetch_worker_ownership():
         assert not player.is_prefetch_worker(4321)
     print("PASS: Linux prefetch verification matches the complete command line")
 
+def test_playback_failure_messages():
+    url = "https://www.youtube.com/watch?v=aaaaaaaaaaa"
+    with patch.object(player, "find_ytdlp_bin", return_value="fake-yt-dlp"), patch.object(player, "find_player_bin", return_value="ffplay"):
+        bad_format = SimpleNamespace(returncode=1, stdout="", stderr="ERROR: Requested format is not available")
+        with patch.object(player, "run_cmd", return_value=bad_format):
+            result = player.cmd_play(url)
+            assert result["status"] == "error"
+            assert "audio stream is unavailable" in result["error"]
+
+        timeout = subprocess.TimeoutExpired(["fake-yt-dlp", url], 22)
+        with patch.object(player, "run_cmd", side_effect=timeout):
+            result = player.cmd_play(url)
+            assert result["status"] == "error"
+            assert result["error"] == "Opening the audio stream took too long. Try again."
+
+    player.clear_queue()
+    state = {"pid": 1234, "url": url, "status": "playing", "playing": True, "duration": 3600, "startTime": int(time.time()) - 2}
+    player.write_state(state)
+    with patch.object(player, "is_current_player", return_value=False):
+        failed = player.cmd_status()
+        assert failed["status"] == "error"
+        assert failed["url"] == url and not failed["playing"]
+        assert "stopped unexpectedly" in failed["error"]
+        assert player.cmd_status() == failed
+        assert player.cmd_stop()["status"] == "idle"
+        player.write_state({**state, "startTime": int(time.time()) - 3600})
+        assert player.cmd_status()["status"] == "idle"
+    print("PASS: Format errors, timeouts, and unexpected stream exits are visible without treating natural completion as an error")
+
 def main():
     suite_td = tempfile.mkdtemp(prefix="pixel_hq_test_cache_")
     orig_env = os.environ.get("PIXEL_HQ_CACHE_DIR")
@@ -1089,6 +1118,7 @@ def main():
         test_20_search_validation_errors_and_lock_isolation()
         test_21_macos_prefetch_worker_ownership()
         test_22_linux_prefetch_worker_ownership()
+        test_playback_failure_messages()
         print("All applicable Music Player test suites passed successfully!")
     finally:
         player.set_cache_dir(orig_cache)

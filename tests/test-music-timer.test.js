@@ -1,6 +1,6 @@
 import assert from "node:assert";
 import { createHash } from "node:crypto";
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { runInNewContext } from "node:vm";
 
 // A host answers `uname -s` like the real exec(): the window's own OS unless a test overrides exec.
@@ -19,6 +19,25 @@ function runModule(code, context) {
       return inner(bin, args, options);
     },
   });
+}
+
+function musicRawSource() {
+  const read = (name) => readFileSync(new URL(`../mods/company-music/${name}`, import.meta.url), "utf8");
+  const depsPath = new URL("../mods/company-music/deps.js", import.meta.url);
+  return `${existsSync(depsPath) ? read("deps.js") + "\n" : ""}${read("main.js")}`;
+}
+
+function musicModuleSource(tail = "\nCompanyMusic") {
+  return musicRawSource()
+    .replace(/^import [\s\S]*?;$/gm, "")
+    .replace(/^export default class /gm, "class ")
+    .replace(/^export (async function|function|const|let|class) /gm, "$1 ") + tail;
+}
+
+function stripModuleSyntax(code) {
+  return code
+    .replace(/^import [\s\S]*?;$/gm, "")
+    .replace(/^export (async function|function|const|let|class) /gm, "$1 ");
 }
 
 function formatTime(seconds) {
@@ -120,8 +139,8 @@ function testPauseAndResumeTransitions() {
 async function testExecHostDiffersFromWindowPlatform() {
   const windowsHome = "C:\\Users\\acer\\.config\\herdr-app";
   for (const mod of ["company-music", "company-status"]) {
-    const source = readFileSync(new URL(`../mods/${mod}/main.js`, import.meta.url), "utf8");
-    const resolver = source.slice(source.indexOf("let detectedPythonBin"), source.indexOf("function formatTime"));
+    const source = mod === "company-music" ? musicRawSource() : readFileSync(new URL(`../mods/${mod}/main.js`, import.meta.url), "utf8");
+    const resolver = stripModuleSyntax(source.slice(source.indexOf("let detectedPythonBin"), source.indexOf("function formatTime")));
     const runner = mod === "company-music" ? "(args) => execPlayer(bin, args, 5000)" : "(args) => runPlayer(args)";
     const build = (exec) => runModule(`${resolver}\n(async () => { const bin = await getPythonBin(); return { bin, run: ${runner} }; })`,
       { hostKernelOverride: true, appHome: () => windowsHome, window: () => ({ platform: "windows" }), exec, readTextFile: async () => null, fetch: async () => null });
@@ -179,8 +198,8 @@ async function testExecHostDiffersFromWindowPlatform() {
 
 async function testBinaryResolutionCaching() {
   for (const mod of ["company-music", "company-status"]) {
-    const source = readFileSync(new URL(`../mods/${mod}/main.js`, import.meta.url), "utf8");
-    const resolver = source.slice(source.indexOf("let detectedPythonBin"), source.indexOf("function formatTime"));
+    const source = mod === "company-music" ? musicRawSource() : readFileSync(new URL(`../mods/${mod}/main.js`, import.meta.url), "utf8");
+    const resolver = stripModuleSyntax(source.slice(source.indexOf("let detectedPythonBin"), source.indexOf("function formatTime")));
     for (const homebrew of ["/opt/homebrew/bin", "/usr/local/bin"]) {
       const available = new Set();
       const calls = [];
@@ -219,7 +238,7 @@ async function testBinaryResolutionCaching() {
 }
 
 async function testMacAutoInstall() {
-  const source = readFileSync(new URL("../mods/company-music/main.js", import.meta.url), "utf8");
+  const source = musicRawSource();
   const setupKey = "pixel-hq.music-setup";
   const installed = [];
   const values = new Map();
@@ -258,8 +277,7 @@ async function testMacAutoInstall() {
       throw new Error("Executable missing");
     },
   };
-  const Music = runModule(source.replace(/^import .+\n/gm, "").replace("export default class", "class") +
-    "\nCompanyMusic", context);
+  const Music = runModule(musicModuleSource(), context);
   const music = new Music();
   const cx = {
     notify() {},
@@ -315,7 +333,7 @@ async function testMacAutoInstall() {
 }
 
 async function testLinuxAndWindowsInstallProgress() {
-  const source = readFileSync(new URL("../mods/company-music/main.js", import.meta.url), "utf8");
+  const source = musicRawSource();
   const setupKey = "pixel-hq.music-setup";
 
   for (const platform of ["linux", "windows"]) {
@@ -323,8 +341,7 @@ async function testLinuxAndWindowsInstallProgress() {
     const calls = [];
     let release;
     const installation = new Promise((resolve) => { release = resolve; });
-    const Music = runModule(source.replace(/^import .+\n/gm, "").replace("export default class", "class") +
-      "\nCompanyMusic", {
+    const Music = runModule(musicModuleSource(), {
       View: class {},
       appHome: () => platform === "windows" ? "C:/Users/Test's App/herdr" : "/home/test/herdr",
       window: () => ({ platform }),
@@ -377,15 +394,14 @@ async function testLinuxAndWindowsInstallProgress() {
 }
 
 async function testSetupStageHandoffAndRetry() {
-  const source = readFileSync(new URL("../mods/company-music/main.js", import.meta.url), "utf8");
+  const source = musicRawSource();
   const setupKey = "pixel-hq.music-setup";
   const values = new Map();
   const installers = [];
   const logs = new Map();
   let hasPython = false;
   let hasPlayer = false;
-  const Music = runModule(source.replace(/^import .+\n/gm, "").replace("export default class", "class") +
-    "\nCompanyMusic", {
+  const Music = runModule(musicModuleSource(), {
     View: class {},
     appHome: () => "/home/test/herdr",
     window: () => ({ platform: "linux" }),
@@ -693,8 +709,8 @@ async function testWindowsSetupRecovery() {
       return { code: status ? 0 : 1, stdout: status ? JSON.stringify(status) : "" };
     },
   };
-  const source = readFileSync(new URL("../mods/company-music/main.js", import.meta.url), "utf8");
-  const Music = runModule(source.replace(/^import .+\n/gm, "").replace("export default class", "class") + "\nCompanyMusic", context);
+  const source = musicRawSource();
+  const Music = runModule(musicModuleSource(), context);
   const music = new Music();
   music.guideTab = music.platform();
   music.searchResults = null;
@@ -892,7 +908,7 @@ async function testWindowsSetupRecovery() {
 }
 
 async function testMusicBoxSearchFlow() {
-  const source = readFileSync(new URL("../mods/company-music/main.js", import.meta.url), "utf8");
+  const source = musicRawSource();
   const values = new Map();
   const timers = [];
   const played = [];
@@ -941,8 +957,7 @@ async function testMusicBoxSearchFlow() {
   };
 
   const exported = runModule(
-    source.replace(/^import .+\n/gm, "").replace("export default class", "class") +
-      "\n({ CompanyMusic, normalizePlayableUrl })",
+    musicModuleSource("\n({ CompanyMusic, normalizePlayableUrl })"),
     context
   );
   const { CompanyMusic, normalizePlayableUrl } = exported;

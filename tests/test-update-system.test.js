@@ -51,6 +51,7 @@ async function updateHarness(source, options = {}, state = new Map(), files = ne
     notify: (notification) => notifications.push(notification),
     fetch: async (url) => {
       requests.push(url);
+      if (options.beforeFetch) await options.beforeFetch(url);
       if (url.includes("/releases?")) return response(options.releases ?? releases);
       if (url.endsWith("/commits/refs/tags/v1.8.7") && !options.missingTag) return response({ sha: commitRef });
       if (url.includes(`/git/trees/${commitRef}?`) && !options.fallback) return response({
@@ -80,6 +81,59 @@ async function updateHarness(source, options = {}, state = new Map(), files = ne
   return { mod, cx, state, files, requests, notifications, writes, deadlines };
 }
 updateHarness.nextId = 0;
+
+async function testNetworkRetry(source) {
+  const releaseRequest = "/releases?per_page=100&page=1";
+  const tagRequest = "/commits/refs/tags/v1.8.7";
+  const treeRequest = `/git/trees/${commitRef}?recursive=1`;
+  const fileRequest = `/${commitRef}/${mainFile}`;
+  const networkError = new Error("Connection reset");
+  const failures = new Map([[releaseRequest, 1], [tagRequest, 1], [treeRequest, 1], [fileRequest, 4]]);
+  const recovery = await updateHarness(source, { beforeFetch: (url) => {
+    const request = [...failures.keys()].find((suffix) => url.endsWith(suffix));
+    const remaining = failures.get(request);
+    if (!remaining) return;
+    failures.set(request, remaining - 1);
+    throw networkError;
+  } });
+  await recovery.mod.executePixelHqUpdate(recovery.cx);
+  assert.equal(recovery.state.get("pixel-hq.updated")?.version, latestNotes.version);
+  assert.deepEqual(recovery.writes, [`/app/${modFile}`, `/app/${mainFile}`]);
+  for (const request of [releaseRequest, tagRequest, treeRequest]) {
+    assert.equal(recovery.requests.filter((url) => url.endsWith(request)).length, 2);
+  }
+  assert.equal(recovery.requests.filter((url) => url.endsWith(fileRequest)).length, 5);
+  assert.equal(recovery.requests.filter((url) => url.endsWith(`/${commitRef}/${modFile}`)).length, 1);
+
+  const persistent = await updateHarness(source, { beforeFetch: (url) => {
+    if (url.endsWith(fileRequest)) throw networkError;
+  } });
+  await persistent.mod.executePixelHqUpdate(persistent.cx);
+  assert.equal(persistent.requests.filter((url) => url.endsWith(fileRequest)).length, 5);
+  assert.deepEqual(persistent.writes, []);
+  assert.equal(persistent.state.get("pixel-hq.updating"), null);
+  assert.equal(persistent.notifications.at(-1).body, networkError.message);
+
+  const missing = await updateHarness(source, { missingFile: true });
+  await missing.mod.executePixelHqUpdate(missing.cx);
+  assert.equal(missing.requests.filter((url) => url.endsWith(fileRequest)).length, 1);
+  assert.deepEqual(missing.writes, []);
+  assert.match(missing.notifications.at(-1).body, /HTTP 404/);
+
+  let rejectDownload;
+  const download = new Promise((_, reject) => { rejectDownload = reject; });
+  const expired = await updateHarness(source, { beforeFetch: (url) => url.endsWith(fileRequest) ? download : undefined });
+  const updating = expired.mod.executePixelHqUpdate(expired.cx);
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(expired.requests.filter((url) => url.endsWith(fileRequest)).length, 1);
+  expired.deadlines[0]();
+  await updating;
+  rejectDownload(networkError);
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(expired.requests.filter((url) => url.endsWith(fileRequest)).length, 1);
+  assert.deepEqual(expired.writes, []);
+  assert.match(expired.notifications.at(-1).body, /timed out/);
+}
 
 async function testUpdateBehavior(source) {
   const success = await updateHarness(source);
@@ -290,6 +344,8 @@ async function runTests() {
   assert.match(agentsSrc, /openChangelog\(\) \{\s+openOverlay\(\{ mod: "company-agents", kind: "dialog", frame: "none", width: 0\.62, height: 0\.84, props: \{ changelog: true \}/);
   await testUpdateBehavior(agentsUpdaterSrc);
   console.log("PASS: commit-pinned downloads, fallback, timeout, failures, reload recovery, and changelog");
+  await testNetworkRetry(agentsUpdaterSrc);
+  console.log("PASS: network retry recovers downloads and stops on HTTP errors, exhaustion, or timeout");
 }
 
 runTests().catch((err) => {

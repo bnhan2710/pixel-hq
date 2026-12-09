@@ -202,9 +202,17 @@ export default class WorkspaceStatus extends View {
       await ensureMusicHotkey(cx);
     });
     let prevDisabled = isMusicBoxDisabled();
+    let prevChecking = false;
     cx.timer.every(500, (cx) => {
       const curDisabled = isMusicBoxDisabled();
       if (this.showingUpdate && !(shared("pixel-hq.updating")?.expiresAt > Date.now())) cx.notify();
+      const checkingStamp = shared("pixel-hq.checking-update");
+      const checkingNow = Boolean(checkingStamp && Date.now() - checkingStamp < 30000);
+      if (checkingNow !== prevChecking) {
+        prevChecking = checkingNow;
+        cx.notify();
+        return;
+      }
       if (curDisabled !== prevDisabled) {
         prevDisabled = curDisabled;
         cx.notify();
@@ -326,6 +334,12 @@ export default class WorkspaceStatus extends View {
             .child(div().font_bold().text_size(11).child(pillText))
         );
       })
+      .child(chip(h_flex(), t).id("btn-check-update")
+        .tooltip("Check for a new Pixel HQ release")
+        .on_click(() => agentsShown(layout())
+          ? run("company-agents.checkUpdate")
+          : openOverlay({ mod: "company-agents", kind: "dialog", frame: "none", width: 0.62, height: 0.84, props: { changelog: true, checkUpdate: true } }))
+        .child((() => { const stamp = shared("pixel-hq.checking-update"); return stamp && Date.now() - stamp < 30000 ? "CHECKING…" : "CHECK UPDATE"; })()))
       .child(chip(h_flex(), t).id("btn-changelog")
         .tooltip("View Pixel HQ release notes")
         .on_click(() => openOverlay({ mod: "company-agents", kind: "dialog", frame: "none", width: 0.62, height: 0.84, props: { changelog: true } }))

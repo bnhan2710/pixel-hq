@@ -359,6 +359,10 @@ export default class Agents extends View {
         if (shared("pixel-hq.updating")) await restorePixelHqUpdate(cx);
         else if (shared("pixel-hq.new-version")) await executePixelHqUpdate(cx);
       });
+      if (props()?.checkUpdate) cx.spawn(async (cx) => {
+        await checkPixelHqUpdate(true, true);
+        cx.notify();
+      });
       return;
     }
     if (props()?.needsYou || props()?.workload || props()?.today) return;
@@ -423,7 +427,7 @@ export default class Agents extends View {
     this.scanCodex(cx);
     cx.timer.every(8000, (cx) => this.scanCodex(cx));
     // `company-agents.hire` (a key binding, or herdr-app do) opens the hire form.
-    cx.spawn(async (cx) => { for (;;) { const c = await nextCommand(); if (c === "hire") this.openHire(cx); if (c === "update") this.runUpdate(cx); if (c === "changelog") this.openChangelog(); if (c === "needsYou") this.openNeedsYou(); } });
+    cx.spawn(async (cx) => { for (;;) { const c = await nextCommand(); if (c === "hire") this.openHire(cx); if (c === "update") this.runUpdate(cx); if (c === "checkUpdate") this.checkForUpdate(cx); if (c === "changelog") this.openChangelog(); if (c === "needsYou") this.openNeedsYou(); } });
     // OpenCode 1.x does not report a status by itself, so without help it never gets a desk. Once, if OpenCode is installed, drop its
     // status plugin (this mod's opencode-status.js) into OpenCode's plugins folder. Only ever replaces Pixel HQ's own older copy;
     // deleting the file removes it for good.
@@ -1257,6 +1261,13 @@ export default class Agents extends View {
 
   runUpdate(cx) {
     cx.spawn((cx) => executePixelHqUpdate(cx));
+  }
+
+  checkForUpdate(cx) {
+    cx.spawn(async (cx) => {
+      await checkPixelHqUpdate(true, true);
+      cx.notify();
+    });
   }
 
   openChangelog() {

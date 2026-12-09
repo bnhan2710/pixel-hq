@@ -199,14 +199,41 @@ export function isUrgentUpdate(type) {
   return t === "critical" || t === "urgent" || t === "important" || t === "hotfix" || t === "1" || t === "major";
 }
 
-export async function checkPixelHqUpdate(notifyUser = true) {
+export async function checkPixelHqUpdate(notifyUser = true, forceNotify = false) {
+  if (!forceNotify) return runPixelHqUpdateCheck(notifyUser, false);
+  const checkingStamp = shared("pixel-hq.checking-update");
+  if (checkingStamp && Date.now() - checkingStamp < 30000) return null;
+  setShared("pixel-hq.checking-update", Date.now());
+  try {
+    return await runPixelHqUpdateCheck(notifyUser, true);
+  } finally {
+    setShared("pixel-hq.checking-update", null);
+  }
+}
+
+async function runPixelHqUpdateCheck(notifyUser, forceNotify) {
+  const announce = notifyUser || forceNotify;
   try {
     const releases = await publishedReleases();
-    if (shared("pixel-hq.updating")?.expiresAt > Date.now()) return null;
+    if (shared("pixel-hq.updating")?.expiresAt > Date.now()) {
+      if (forceNotify) notify({
+        title: "Update already in progress",
+        body: "Pixel HQ is already updating.",
+        level: "info",
+        timeout: 8000,
+      });
+      return null;
+    }
     const mine = await readInstalledRelease();
     const latest = releases[0];
     if (!latest || compareVersions(latest.version, LAST_LEGACY_VERSION) <= 0 || compareVersions(latest.version, mine.version) <= 0) {
       setShared("pixel-hq.new-version", null);
+      if (forceNotify) notify({
+        title: "Pixel HQ is up to date",
+        body: `You're on the latest version (v${mine.version}).`,
+        level: "info",
+        timeout: 8000,
+      });
       return null;
     }
 
@@ -219,12 +246,12 @@ export async function checkPixelHqUpdate(notifyUser = true) {
     };
     setShared("pixel-hq.new-version", upd);
 
-    if (notifyUser && hasLegacyInstallInProgress(mine)) {
+    if (announce && hasLegacyInstallInProgress(mine)) {
       await executePixelHqUpdate();
       return upd;
     }
     const dismissed = shared("pixel-hq.dismissed-version");
-    if (notifyUser && (mine.migrationTag || dismissed !== upd.version)) {
+    if (announce && (forceNotify || mine.migrationTag || dismissed !== upd.version)) {
       if (upd.isUrgent) {
         notify({
           title: `⚠️ Urgent Pixel HQ update: ${versionLabel}`,
@@ -244,7 +271,13 @@ export async function checkPixelHqUpdate(notifyUser = true) {
       }
     }
     return upd;
-  } catch {
+  } catch (err) {
+    if (forceNotify) notify({
+      title: "Update check failed",
+      body: String(err?.message ?? err),
+      level: "error",
+      timeout: 8000,
+    });
     return null;
   }
 }

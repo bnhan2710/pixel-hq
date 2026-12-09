@@ -166,6 +166,30 @@ async function testNetworkRetry(source) {
   assert.equal(expired.requests.filter((url) => url.endsWith(fileRequest)).length, 1);
   assert.deepEqual(expired.writes, []);
   assert.match(expired.notifications.at(-1).body, /timed out/);
+
+  const dismissed = await updateHarness(source, {}, new Map([["pixel-hq.dismissed-version", latestNotes.version]]));
+  assert.equal((await dismissed.mod.checkPixelHqUpdate(true))?.version, latestNotes.version);
+  assert.ok(!dismissed.notifications.some((notification) => notification.title?.includes("Pixel HQ update")));
+  assert.equal((await dismissed.mod.checkPixelHqUpdate(true, true))?.version, latestNotes.version);
+  assert.ok(dismissed.notifications.some((notification) => notification.title?.includes("Urgent Pixel HQ update")));
+  assert.equal(dismissed.state.get("pixel-hq.checking-update"), null);
+
+  const current = await updateHarness(source, {}, new Map([["pixel-hq.updated", { version: latestNotes.version, tag: "v1.8.7" }]]));
+  assert.equal(await current.mod.checkPixelHqUpdate(true, true), null);
+  assert.equal(current.notifications.at(-1).title, "Pixel HQ is up to date");
+  assert.match(current.notifications.at(-1).body, /v1\.8\.7/);
+  assert.equal(current.state.get("pixel-hq.checking-update"), null);
+
+  const failed = await updateHarness(source, { beforeFetch: (url) => { if (url.includes("/releases?")) throw networkError; } });
+  assert.equal(await failed.mod.checkPixelHqUpdate(true, true), null);
+  assert.equal(failed.notifications.at(-1).title, "Update check failed");
+  assert.equal(failed.notifications.at(-1).body, networkError.message);
+  assert.equal(failed.state.get("pixel-hq.checking-update"), null);
+
+  const busy = await updateHarness(source, {}, new Map([["pixel-hq.checking-update", Date.now()]]));
+  assert.equal(await busy.mod.checkPixelHqUpdate(true, true), null);
+  assert.equal(busy.requests.length, 0);
+  assert.deepEqual(busy.notifications, []);
   globalThis.setTimeout = realSetTimeout;
 }
 
@@ -363,6 +387,8 @@ async function runTests() {
   assert.ok(statusSrc.includes("✨ New update: ${verText}"), "company-status must show '✨ New update: ${verText}' for normal type");
   assert.ok(statusSrc.includes("⚠️ Urgent update: ${verText}"), "company-status must show '⚠️ Urgent update: ${verText}' for urgent type");
   assert.ok(statusSrc.includes('run("company-agents.update")'), "update-status-pill must trigger company-agents.update on click");
+  assert.ok(statusSrc.includes('id("btn-check-update")'), "company-status must show a manual update check button");
+  assert.ok(statusSrc.includes('run("company-agents.checkUpdate")'), "company-status check button must trigger the manual update check");
   assert.ok(statusSrc.includes('props: { changelog: true, update: true }'), "update-status-pill must fall back to the update dialog when company-agents is hidden");
   console.log("PASS: company-status displays update pill and invokes company-agents.update");
 
@@ -370,6 +396,8 @@ async function runTests() {
   assert.ok(agentsSrc.includes('if (c === "update") this.runUpdate(cx)'), "company-agents must listen to nextCommand for update");
   assert.ok(agentsSrc.includes("executePixelHqUpdate"), "company-agents must import and execute update directly");
   assert.ok(agentsSrc.includes("checkPixelHqUpdate(true)"), "company-agents must check for updates on startup");
+  assert.ok(agentsSrc.includes('if (c === "checkUpdate") this.checkForUpdate(cx)'), "company-agents must listen to nextCommand for manual update checks");
+  assert.ok(agentsSrc.includes("checkPixelHqUpdate(true, true)"), "company-agents must run the manual update check on demand");
   assert.ok(!agentsSrc.includes('Pixel HQ ${this.update.version} is out'), "company-agents office floor must not render intrusive banner");
   console.log("PASS: company-agents executes update directly without modal");
 
@@ -379,7 +407,7 @@ async function runTests() {
   await testUpdateBehavior(agentsUpdaterSrc);
   console.log("PASS: commit-pinned downloads, fallback, timeout, failures, reload recovery, and changelog");
   await testNetworkRetry(agentsUpdaterSrc);
-  console.log("PASS: network retry recovers transient failures and dropped bodies with backoff, and stops on HTTP errors, exhaustion, or timeout");
+  console.log("PASS: network retry recovers transient failures and dropped bodies with backoff, stops on HTTP errors/exhaustion/timeout, and manual checks report their result");
 }
 
 runTests().catch((err) => {

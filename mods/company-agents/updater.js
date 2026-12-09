@@ -354,6 +354,7 @@ async function prepareUpdate(ref, active) {
   const paths = listed ? files : PIXEL_HQ_FILES;
   const changed = [];
   const downloaded = new Set();
+  const contents = new Map();
 
   for (let index = 0; index < paths.length; index += 8) {
     if (!active()) throw new Error("The update expired. Try again.");
@@ -368,6 +369,7 @@ async function prepareUpdate(ref, active) {
       if (file.status) throw new Error(`HTTP ${file.status} while fetching ${path}`);
       const content = file.content;
       downloaded.add(path);
+      if (/\.(?:js|ts|tsx|json)$/.test(path)) contents.set(path, content);
       const target = pathFromAppHome(path);
       const current = await readTextFile(target).catch(() => null);
       return current === content ? null : { path, target, content, current };
@@ -376,6 +378,37 @@ async function prepareUpdate(ref, active) {
   }
   if (downloaded.has(MUSICBOX_ENTRY) && !downloaded.has(MUSICBOX_PLAYER)) {
     throw new Error("The Pixel HQ release is missing MusicBox’s player.py.");
+  }
+  const required = new Set();
+  const resolveRelative = (from, ref) => {
+    const parts = from.slice(0, from.lastIndexOf("/") + 1).split("/").filter(Boolean);
+    for (const seg of ref.split("/")) {
+      if (seg === "." || seg === "") continue;
+      if (seg === "..") {
+        if (!parts.length) return null;
+        parts.pop();
+      } else parts.push(seg);
+    }
+    return parts.join("/");
+  };
+  for (const [path, content] of contents) {
+    if (path.endsWith(".json")) {
+      for (const m of content.matchAll(/"mod"\s*:\s*"(company-[^"]+)"/g)) required.add(`mods/${m[1]}/main.js`);
+      continue;
+    }
+    for (const m of content.matchAll(/(?:from\s*|import\s*\(\s*|import\s+)["'](\.[^"']+)["']/g)) {
+      const resolved = resolveRelative(path, m[1]);
+      if (resolved) required.add(resolved);
+    }
+    for (const m of content.matchAll(/["']((?:mods\/company-[^"'${}]+|layouts\/[^"'${}]+|themes\/[^"'${}]+))["']/g)) {
+      if (/\.[a-z0-9]+$/.test(m[1])) required.add(m[1]);
+    }
+  }
+  const missing = [...required]
+    .filter((path) => !downloaded.has(path) && !path.endsWith(".png") && !path.endsWith("README.md") && path !== LEGACY_VERSION_FILE)
+    .sort();
+  if (missing.length) {
+    throw new Error(`The Pixel HQ release is incomplete, so the update stopped before writing any file. Missing: ${missing.join(", ")}`);
   }
 
   const order = ({ path }) => {

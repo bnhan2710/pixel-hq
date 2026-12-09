@@ -53,6 +53,7 @@ const PIXEL_HQ_FILES = [
   "mods/company-brand/sidebar.svg",
   "mods/company-hotkeys/main.js",
   "mods/company-hotkeys/mod.json",
+  "mods/company-music/deps.js",
   "mods/company-music/find-python.ps1",
   "mods/company-music/main.js",
   "mods/company-music/mod.json",

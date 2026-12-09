@@ -60,6 +60,7 @@ const PIXEL_HQ_FILES = [
   "mods/company-music/mod.json",
   "mods/company-music/player.py",
   "mods/company-music/search.js",
+  "mods/company-music/setup.js",
   "mods/company-music/ui.js",
   "mods/company-pane/close.svg",
   "mods/company-pane/duck.js",

@@ -151,6 +151,23 @@ const GEMINI_NAME = /^gemini(-cli)?$/;
 const hasGeminiIdentity = (value) => hasIdentity(value, GEMINI_NAME) || (Array.isArray(value) && value.some((arg) => String(arg).split(/\s+/).some((token) =>
   /^@google\/gemini-cli$/i.test(token) || /(^|[\\/])@google[\\/]gemini-cli[\\/].*\.(js|mjs|cjs)$/i.test(token)
 )));
+const detectProgramFamily = (pool) => {
+  for (const item of pool) {
+    if (!item) continue;
+    const s = (Array.isArray(item) ? item.join(" ") : String(item)).toLowerCase();
+    // Hermes first: it can run on a Claude or Codex model, and its argv may name one.
+    if (/hermes/.test(s)) return "hermes";
+    if (/claude/.test(s)) return "claude";
+    if (hasIdentity(item, AGY_NAME)) return "antigravity";
+    if (/opencode/.test(s)) return "opencode";
+    if (/codex/.test(s)) return "codex";
+  }
+  // Existing families keep precedence across every field, including model labels.
+  if (pool.some((item) => item && hasGeminiIdentity(item))) return "gemini";
+  return null;
+};
+// Herdr can supply fresh terminal objects with the same identity fields on each render.
+const programFamilies = new Map();
 const progOf = (a) => {
   const fg = a?.foreground;
   const fgArgv = Array.isArray(fg?.argv) ? fg.argv : [];
@@ -171,19 +188,14 @@ const progOf = (a) => {
     a?.labels?.["claude.model"] ? "claude" : null,
     a?.labels?.["agy.model"] ? "antigravity" : null,
   ];
-  for (const item of pool) {
-    if (!item) continue;
-    const s = (Array.isArray(item) ? item.join(" ") : String(item)).toLowerCase();
-    // Hermes first: it can run on a Claude or Codex model, and its argv may name one.
-    if (/hermes/.test(s)) return "hermes";
-    if (/claude/.test(s)) return "claude";
-    if (hasIdentity(item, AGY_NAME)) return "antigravity";
-    if (/opencode/.test(s)) return "opencode";
-    if (/codex/.test(s)) return "codex";
+  const key = JSON.stringify(pool);
+  let family = programFamilies.get(key);
+  if (family === undefined) {
+    family = detectProgramFamily(pool);
+    if (programFamilies.size >= 256) programFamilies.clear();
+    programFamilies.set(key, family);
   }
-  // Existing families keep precedence across every field, including model labels.
-  if (pool.some((item) => item && hasGeminiIdentity(item))) return "gemini";
-  return String(a?.program?.key ?? a?.program?.name ?? a?.agent ?? fg?.name ?? a?.name ?? a?.title ?? "");
+  return family ?? String(a?.program?.key ?? a?.program?.name ?? a?.agent ?? fg?.name ?? a?.name ?? a?.title ?? "");
 };
 
 const CODEX_VITALS_PY = `import glob, json, os, subprocess, sys, time

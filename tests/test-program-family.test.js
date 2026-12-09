@@ -99,6 +99,27 @@ for (const [name, value, expected] of cases) {
   test(name, () => assert.strictEqual(progOf(value), expected));
 }
 
+test("repeated shell snapshots skip command scans and pick up foreground changes", () => {
+  let scans = 0;
+  const snapshot = () => {
+    const argv = ["pwsh.exe", "-NoLogo"];
+    argv.join = function (...args) {
+      scans++;
+      return Array.prototype.join.apply(this, args);
+    };
+    return { name: "pwsh", foreground: { argv } };
+  };
+  assert.strictEqual(progOf(snapshot()), "pwsh");
+  const firstScans = scans;
+  assert.strictEqual(progOf(snapshot()), "pwsh");
+  assert.strictEqual(scans, firstScans, "identical shell argv was scanned again");
+  const shell = snapshot();
+  shell.foreground.argv[0] = "gemini.cmd";
+  assert.strictEqual(progOf(shell), "gemini");
+  shell.labels = { "claude.model": "sonnet" };
+  assert.strictEqual(progOf(shell), "claude");
+});
+
 // Exercise the real consumer expressions too: progOf deliberately keeps raw fallback names.
 const target = source.match(/for \(const a of (agents\(\)\.filter\(\(x\) => .+)\) \{/);
 assert.ok(target, "Antigravity transcript target filter must be present");

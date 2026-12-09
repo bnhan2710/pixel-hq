@@ -638,6 +638,7 @@ async function testMusicBoxSearchFlow() {
   const timers = [];
   const played = [];
   let resolvers = [];
+  let playbackError;
   const context = {
     View: class {},
     div: elementStub,
@@ -667,6 +668,9 @@ async function testMusicBoxSearchFlow() {
     exec: async (bin, args) => {
       const action = args[1];
       if (action === "check") return { code: 0, stdout: '{"status":"ok","has_player":true,"has_ytdlp":true}' };
+      if (action === "play" || action === "status") {
+        return { code: 0, stdout: JSON.stringify({ status: "error", error: playbackError }) };
+      }
       if (action === "search") {
         return await new Promise((resolve) => {
           resolvers.push({ query: args[2], source: args[3], limit: args[4], resolve });
@@ -794,6 +798,38 @@ async function testMusicBoxSearchFlow() {
   assert.strictEqual(music.installSuccess, "yt-dlp installed successfully! Starting playback...");
   timers[0].fn(cx);
   assert.deepStrictEqual(played, [{ url: "https://www.youtube.com/watch?v=retry1", title: null }]);
+
+  const playback = new CompanyMusic();
+  playback.init({}, cx);
+  playback.depStatus = { has_player: true, has_ytdlp: true };
+  const labels = (node) => typeof node === "string"
+    ? [node]
+    : (Array.isArray(node) ? node : node?._children ?? []).flatMap(labels);
+  const installLabel = "⚡ INSTALL YT-DLP";
+  const url = "https://www.youtube.com/watch?v=vinahouse";
+  for (const error of [
+    "The yt-dlp extractor could not resolve the stream.",
+    "This video’s audio stream is unavailable. Try again or choose another video.",
+    "Opening the audio stream took too long. Try again.",
+  ]) {
+    playbackError = error;
+    await playback.play(url, "Vinahouse mix", cx);
+    const text = labels(playback.render());
+    assert.ok(text.includes(error), `Missing playback error: ${error}`);
+    assert.ok(!text.includes(installLabel));
+  }
+
+  playbackError = "The audio stream stopped unexpectedly. Try playing it again.";
+  playback.error = null;
+  await playback.syncStatus(cx);
+  assert.ok(labels(playback.render()).includes(playbackError));
+
+  playback.depStatus.has_ytdlp = false;
+  playbackError = "yt-dlp is required for YouTube and SoundCloud streams.";
+  await playback.play(url, "Vinahouse mix", cx);
+  const missingExtractor = labels(playback.render());
+  assert.ok(missingExtractor.includes(playbackError));
+  assert.ok(missingExtractor.includes(installLabel));
 
   console.log("PASS: MusicBox Omnibox URL/search routing, reopen persistence, clear reset, race-condition guard, and render states verified");
 }

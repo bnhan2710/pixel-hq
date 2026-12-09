@@ -683,11 +683,15 @@ def extract_stream_info(url):
             log_debug(f"cmd_extract_stream_info bot_check: {err_msg}")
             return None, None, 0, "YouTube anti-bot challenge: YouTube temporarily blocked this IP due to continuous playback ('Sign in to confirm you're not a bot'). You can switch networks/VPN or wait 30-60 minutes."
         log_debug(f"cmd_extract_stream_info error: returncode={r.returncode}, stderr={err_msg}")
+        if "requested format is not available" in err_msg.lower():
+            return None, None, 0, "This video’s audio stream is unavailable. Try again or choose another video."
+    except subprocess.TimeoutExpired:
+        log_debug("cmd_extract_stream_info timed out")
+        return None, None, 0, "Opening the audio stream took too long. Try again."
     except Exception as e:
         log_debug(f"cmd_extract_stream_info exception: {e}")
-        return None, None, 0, f"Failed to extract stream: {str(e)}"
 
-    return None, None, 0, "Extractor error. YouTube or SoundCloud stream could not be resolved. Try running 'yt-dlp -U'."
+    return None, None, 0, "Could not open the audio stream. Try again or choose another track."
 
 def derive_direct_title(url):
     try:
@@ -1355,6 +1359,8 @@ def cmd_status():
         return {"status": "idle", "playing": False, "title": "", "url": "", "source": "direct", "elapsed": 0, "duration": 0, "currentElapsed": 0, "history": read_history()}
 
     status = current.get("status")
+    if status == "error":
+        return current
     if status == "buffering":
         if int(time.time()) - current.get("startTime", 0) <= 35:
             current["currentElapsed"] = current.get("elapsed", 0)
@@ -1406,6 +1412,10 @@ def cmd_status():
                     return res
                 else:
                     clear_queue()
+        elif dur > 0 and current_elapsed + 3 < dur:
+            current.update(pid=None, status="error", playing=False, error="The audio stream stopped unexpectedly. Try playing it again.")
+            write_state(current)
+            return current
 
     clear_state()
     return {"status": "idle", "playing": False, "title": "", "url": "", "source": "direct", "elapsed": 0, "duration": 0, "currentElapsed": 0, "history": read_history()}

@@ -567,18 +567,19 @@ def find_player_bin():
             r"C:\ProgramData\chocolatey\bin\ffplay.exe",
             os.path.expanduser(r"~\scoop\shims\ffplay.exe"),
         ]
+        for path in candidates:
+            if os.path.isfile(path):
+                return path
         winget_pkgs = os.path.expanduser(r"~\AppData\Local\Microsoft\WinGet\Packages")
         if os.path.isdir(winget_pkgs):
             try:
                 for root, _dirs, files in os.walk(winget_pkgs):
                     if "ffplay.exe" in files:
-                        candidates.append(os.path.join(root, "ffplay.exe"))
-                        break
+                        path = os.path.join(root, "ffplay.exe")
+                        if os.path.isfile(path):
+                            return path
             except Exception:
                 pass
-        for path in candidates:
-            if os.path.isfile(path):
-                return path
     elif sys.platform == "darwin":
         for path in ("/opt/homebrew/bin/ffplay", "/usr/local/bin/ffplay", "/opt/homebrew/bin/mpv", "/usr/local/bin/mpv"):
             if os.path.isfile(path):

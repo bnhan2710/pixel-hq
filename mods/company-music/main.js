@@ -10,6 +10,7 @@ const SEARCH_SOURCE_KEY = "pixel-hq.music-search.source";
 const SEARCH_STATE_KEY = "pixel-hq.music-search";
 const SEARCH_LIMIT = 8;
 const INSTALL_TIMEOUT = 600000;
+const DEPENDENCY_CHECK_TIMEOUT = 10000;
 const INSTALL_EXIT_MARKER = "PIXEL_HQ_INSTALL_EXIT=";
 const INSTALLER_NAMES = { macos: "Homebrew", linux: "system package manager", windows: "WinGet" };
 const DEPENDENCIES = { python: "has_python", ffmpeg: "has_player", "yt-dlp": "has_ytdlp" };
@@ -19,7 +20,7 @@ const WINDOWS_PACKAGES = {
   "yt-dlp": ["yt-dlp.yt-dlp"]
 };
 const PLAYER_START_ERROR = "Could not start audio player. Verify Python, ffplay or mpv is installed.";
-const CHECK_ERROR = "Python is available, but MusicBox could not check the audio engine. Click Re-check.";
+const CHECK_ERROR = "Python is available, but MusicBox could not check the audio engine. Try Re-check or manual setup.";
 const LINUX_INSTALL = String.raw`
 as_root() {
   if [ "$(id -u)" -eq 0 ]; then "$@"
@@ -61,6 +62,14 @@ exit "$status"`;
 function missingPackages(deps) {
   if (deps?.has_python === false) return ["python"];
   return Object.keys(DEPENDENCIES).filter((name) => deps?.[DEPENDENCIES[name]] === false);
+}
+
+function dependencyStatusMessage(deps) {
+  if (!deps?.has_python) return "Python 3.7 or later was not found. Click Auto-Install.";
+  if (deps.has_player === null) return CHECK_ERROR;
+  if (!deps.has_player) return "FFplay or MPV was not found. Click Auto-Install.";
+  if (!deps.has_ytdlp) return "Audio engine is ready. Install yt-dlp for YouTube and SoundCloud.";
+  return "Python, the audio player, and yt-dlp are already available.";
 }
 
 function wingetCommand(name) {
@@ -295,6 +304,7 @@ export default class CompanyMusic extends View {
     });
     this.showGuide = false;
     this.guideTab = this.platform();
+    this.setupChecking = false;
     this.installMsg = null;
     this.installSuccess = null;
     this.installProgress = null;
@@ -459,7 +469,7 @@ shift
     setShared(SETUP_KEY, {
       ...setup,
       verifying: true,
-      expiresAt: Date.now() + 25000,
+      expiresAt: Date.now() + 60000,
       msg: setup.ytDlpOnly ? "Verifying yt-dlp installation..." : "Verifying audio dependencies..."
     });
     let nextPackages = [];
@@ -482,6 +492,16 @@ shift
         else this.showGuide = true;
       } else if (packages.includes("python")) {
         nextPackages = missingPackages(deps);
+      }
+      if (installed && !setup.ytDlpOnly && !nextPackages.length && deps.has_player) {
+        const message = "Audio engine is ready.";
+        this.installSuccess = message;
+        cx.timer?.after(4000, (cx) => {
+          if (this.installSuccess === message) {
+            this.installSuccess = null;
+            cx.notify();
+          }
+        });
       }
     } finally {
       if (shared(SETUP_KEY)?.logPath === setup.logPath) {
@@ -510,7 +530,7 @@ shift
   async checkDeps(cx, keepGuide = false) {
     detectedPythonBin = null;
     const python = await getPythonBin();
-    const res = python ? await runPlayer(["check"], 4000) : null;
+    const res = python ? await runPlayer(["check"], DEPENDENCY_CHECK_TIMEOUT) : null;
     if (res?.status !== "ok" || typeof res.has_player !== "boolean" || typeof res.has_ytdlp !== "boolean") {
       this.depStatus = { has_python: Boolean(python), has_player: null, has_ytdlp: null };
       this.showGuide = true;
@@ -535,6 +555,26 @@ shift
     }
     if (cx) cx.notify();
     return this.depStatus;
+  }
+
+  runSetupCheck(install, cx) {
+    if (this.setupChecking || this.installing) return;
+    this.setupChecking = true;
+    this.installMsg = "Checking Python and audio dependencies…";
+    const tab = this.guideTab;
+    cx.notify();
+
+    return cx.spawn(async (cx) => {
+      try {
+        if (install) await this.runAutoInstall(tab, cx);
+        else this.installMsg = dependencyStatusMessage(await this.checkDeps(cx, true));
+      } catch {
+        this.installMsg = "Could not check MusicBox dependencies. Click Re-check or use the setup commands below.";
+      } finally {
+        this.setupChecking = false;
+        cx.notify();
+      }
+    });
   }
 
   async loadHistory(cx) {
@@ -719,9 +759,7 @@ else exit 1; fi`;
     if (packages.length) {
       await this.installDependencies(targetOs, packages, false, cx);
     } else {
-      this.installMsg = deps?.has_player === null
-        ? CHECK_ERROR
-        : "Python, the audio player, and yt-dlp are already available.";
+      this.installMsg = dependencyStatusMessage(deps);
       cx.notify();
     }
   }
@@ -939,6 +977,8 @@ else exit 1; fi`;
 
     const setup = shared(SETUP_KEY);
     const isInstalling = Boolean(setup?.installing);
+    const isChecking = this.setupChecking && !isInstalling;
+    const setupBusy = isChecking || isInstalling;
     const installMsg = setup?.logPath ? setup.msg : this.installMsg || setup?.msg;
 
     const copyBtn = (cmd, label) => {
@@ -1181,7 +1221,7 @@ else exit 1; fi`;
                 .border_1()
                 .border_color("#f9e2af44")
                 .gap(6)
-                .child(div().text_size(10.5).font_medium().text_color("#f9e2af").truncate().child(installMsg))
+                .child(div().w_full().whitespace_normal().text_size(10.5).font_medium().text_color("#f9e2af").child(installMsg))
                 .when(Boolean(setup?.logPath), (row) => row.child(this.renderInstallProgress(setup)))
             )
           )
@@ -1196,35 +1236,37 @@ else exit 1; fi`;
                   .items_center()
                   .child(
                     div()
+                      .id("music-setup-auto-install")
                       .h(28)
                       .px(10)
-                      .when(isCurrentOsTab, (el) =>
+                      .when(isCurrentOsTab && !setupBusy, (el) =>
                         el
-                          .bg(isInstalling ? "#45475a" : "#89b4fa")
-                          .text_color(isInstalling ? "#cdd6f4" : "#11111b")
+                          .bg("#89b4fa")
+                          .text_color("#11111b")
                           .cursor_pointer()
                           .hover((s) => s.opacity(0.88))
-                          .on_click((_e, cx) => cx.spawn((cx) => this.runAutoInstall(this.guideTab, cx)))
+                          .on_click((_e, cx) => this.runSetupCheck(true, cx))
                       )
-                      .when(!isCurrentOsTab, (el) =>
+                      .when(!isCurrentOsTab || setupBusy, (el) =>
                         el
                           .bg("#313244")
                           .border_1()
                           .border_color("#45475a")
                           .text_color(t.dim)
-                          .tooltip(`Auto-install is only available on ${this.guideTab}`)
+                          .when(!isCurrentOsTab, (button) => button.tooltip(`Switch to the ${detectedPlatform} tab to auto-install`))
                       )
                       .flex()
                       .items_center()
                       .font_bold()
                       .text_size(11)
-                      .child(isInstalling ? `⏳ Installing (${pmLabel})...` : `⚡ Auto-Install (${pmLabel})`)
+                      .child(isInstalling ? `⏳ Installing (${pmLabel})...` : isChecking ? "⏳ Checking…" : `⚡ Auto-Install (${pmLabel})`)
                   )
                   .child(
                     div()
+                      .id("music-setup-open-terminal")
                       .h(28)
                       .px(9)
-                      .when(isCurrentOsTab, (el) =>
+                      .when(isCurrentOsTab && !setupBusy, (el) =>
                         el
                           .bg("#313244")
                           .border_1()
@@ -1234,7 +1276,7 @@ else exit 1; fi`;
                           .hover((s) => s.bg("#45475a"))
                           .on_click((_e, cx) => this.openTerminal(this.guideTab, cx))
                       )
-                      .when(!isCurrentOsTab, (el) =>
+                      .when(!isCurrentOsTab || setupBusy, (el) =>
                         el
                           .bg("#24273a")
                           .border_1()
@@ -1249,25 +1291,26 @@ else exit 1; fi`;
                   )
                   .child(
                     div()
+                      .id("music-setup-recheck")
                       .h(28)
                       .px(9)
                       .bg("#313244")
                       .border_1()
                       .border_color("#45475a")
-                      .cursor_pointer()
                       .flex()
                       .items_center()
                       .text_size(11)
                       .font_semibold()
-                      .text_color("#cdd6f4")
-                      .hover((s) => s.bg("#45475a"))
-                      .on_click((_e, cx) => cx.spawn((cx) => this.checkDeps(cx)))
+                      .text_color(setupBusy ? t.dim : "#cdd6f4")
+                      .when(!setupBusy, (el) =>
+                        el.cursor_pointer()
+                          .hover((s) => s.bg("#45475a"))
+                          .on_click((_e, cx) => this.runSetupCheck(false, cx)))
                       .child("🔄 Re-check")
                   )
               )
               .child(
                 div()
-                  .cursor_pointer()
                   .px(6)
                   .py(4)
                   .border_1()
@@ -1275,12 +1318,13 @@ else exit 1; fi`;
                   .text_size(10.5)
                   .font_family(MONO)
                   .text_color(t.dim)
-                  .hover((s) => s.text_color(t.foreground))
-                  .on_click((_e, cx) => {
-                    this.showGuide = false;
-                    cx.notify();
-                  })
-                  .child("Skip →")
+                  .when(!isChecking, (el) => el.cursor_pointer()
+                    .hover((s) => s.text_color(t.foreground))
+                    .on_click((_e, cx) => {
+                      this.showGuide = false;
+                      cx.notify();
+                    }))
+                  .child(this.depStatus?.has_player ? "Continue →" : "Skip →")
               )
           )
       )

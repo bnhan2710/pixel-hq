@@ -197,7 +197,11 @@ def test_7_missing_dependency_reporting():
             player.CACHE_DIR = orig_cache
             player.STATE_FILE = orig_state
             os.environ["PATH"] = orig_path
-    print("PASS: Test 7 - Missing dependency guidance errors verified")
+    with patch.object(player.sys, "platform", "win32"), patch.object(player.shutil, "which", return_value=None), \
+         patch.object(player.os.path, "isfile", return_value=True), patch.object(player.os, "walk") as walk:
+        assert player.find_player_bin().endswith(r"WinGet\Links\ffplay.exe")
+        walk.assert_not_called()
+    print("PASS: Test 7 - Missing dependency guidance and fast Windows player discovery verified")
 
 def test_8_next_prev_cycling():
     print("=== Test 8: Next and Previous Preset Cycling ===")

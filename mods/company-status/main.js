@@ -55,7 +55,7 @@ function isMusicBoxDisabled() {
 }
 
 let detectedPythonBin = null;
-const PLAYER_BLOB = "003c3d308c5ff91551def608348f50ca600770c2";
+const PLAYER_BLOB = "f9faf680459a16da73c8103a6cff3b3ea7c46b21";
 const PLAYER_RECOVERY_FILE = `pixel-hq/musicbox/${PLAYER_BLOB}/player.py`;
 
 function pathFromAppHome(path, home = appHome()) {

@@ -182,7 +182,7 @@ def test_7_missing_dependency_reporting():
 
             mock_ffplay = os.path.join(td, "ffplay")
             with open(mock_ffplay, "w") as f:
-                f.write("#!/bin/sh\nexit 0\n")
+                f.write("#!/bin/sh\necho ffplay version\n")
             os.chmod(mock_ffplay, 0o755)
 
             orig_find_ytdlp = player.find_ytdlp_bin
@@ -198,7 +198,8 @@ def test_7_missing_dependency_reporting():
             player.STATE_FILE = orig_state
             os.environ["PATH"] = orig_path
     with patch.object(player.sys, "platform", "win32"), patch.object(player.shutil, "which", return_value=None), \
-         patch.object(player.os.path, "isfile", return_value=True), patch.object(player.os, "walk") as walk:
+         patch.object(player.os.path, "isfile", return_value=True), patch.object(player.os, "walk") as walk, \
+         patch.object(player, "run_cmd", return_value=SimpleNamespace(returncode=0, stdout=b"ffplay version")):
         assert player.find_player_bin().endswith(r"WinGet\Links\ffplay.exe")
         walk.assert_not_called()
     print("PASS: Test 7 - Missing dependency guidance and fast Windows player discovery verified")
@@ -1093,6 +1094,57 @@ def test_playback_failure_messages():
         assert player.cmd_status()["status"] == "idle"
     print("PASS: Format errors, timeouts, and unexpected stream exits are visible without treating natural completion as an error")
 
+def test_check_keeps_independent_dependency_results():
+    with tempfile.TemporaryDirectory() as temp:
+        with open(os.path.join(temp, "yt_dlp.py"), "w") as module:
+            module.write("raise RuntimeError('Incompatible optional package')\n")
+        with patch.dict(os.environ, {"PYTHONPATH": temp}), \
+             patch.object(player, "path_candidates", return_value=iter(())), \
+             patch.object(player.os.path, "isfile", return_value=False), \
+             patch.object(player, "find_player_bin", return_value="ffplay"):
+            result = player.cmd_check()
+            assert result["has_player"] is True
+            assert result["has_ytdlp"] is False
+
+    with patch.object(player, "find_player_bin", return_value=None), \
+         patch.object(player, "find_ytdlp_bin", side_effect=PermissionError("private path")):
+        result = player.cmd_check()
+        assert result["status"] == "ok"
+        assert result["has_player"] is False
+        assert result["has_ytdlp"] is None
+        assert result["check_error"] == "Could not check yt-dlp (PermissionError)."
+
+    with patch.object(player, "find_player_bin", side_effect=OSError("private path")), \
+         patch.object(player, "find_ytdlp_bin", return_value="yt-dlp"):
+        result = player.cmd_check()
+        assert result["has_player"] is None
+        assert result["has_ytdlp"] is True
+        assert result["check_error"] == "Could not check the audio player (OSError)."
+    print("PASS: A broken yt-dlp import or a failed component probe does not hide the other dependency status")
+
+def test_checks_require_working_executables():
+    with tempfile.TemporaryDirectory() as temp:
+        broken = os.path.join(temp, "broken")
+        working = os.path.join(temp, "working")
+        os.mkdir(broken)
+        os.mkdir(working)
+        for folder, response in ((broken, "exit 1"), (working, "echo 2026.12.06")):
+            binary = os.path.join(folder, "yt-dlp")
+            with open(binary, "w") as command:
+                command.write(f"#!/bin/sh\n{response}\n")
+            os.chmod(binary, 0o755)
+        with patch.dict(os.environ, {"PATH": os.pathsep.join((broken, working))}):
+            assert player.find_ytdlp_bin() == os.path.join(working, "yt-dlp")
+
+    with patch.object(player, "player_candidates", return_value=iter(("ffplay", "mpv"))), \
+         patch.object(player, "run_cmd", side_effect=[
+             subprocess.TimeoutExpired(["ffplay", "-version"], 3),
+             SimpleNamespace(returncode=0, stdout=b"mpv version"),
+         ]) as run:
+        assert player.find_player_bin() == "mpv"
+        assert [call.args[0] for call in run.call_args_list] == [["ffplay", "-version"], ["mpv", "--version"]]
+    print("PASS: Broken or unresponsive executables are skipped in favor of working candidates")
+
 def main():
     suite_td = tempfile.mkdtemp(prefix="pixel_hq_test_cache_")
     orig_env = os.environ.get("PIXEL_HQ_CACHE_DIR")
@@ -1123,6 +1175,8 @@ def main():
         test_21_macos_prefetch_worker_ownership()
         test_22_linux_prefetch_worker_ownership()
         test_playback_failure_messages()
+        test_check_keeps_independent_dependency_results()
+        test_checks_require_working_executables()
         print("All applicable Music Player test suites passed successfully!")
     finally:
         player.set_cache_dir(orig_cache)

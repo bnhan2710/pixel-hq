@@ -65,8 +65,8 @@ async function windowsPythonPaths() {
 
 async function probePython(candidates) {
   for (const bin of candidates) {
-    const result = await exec(bin, ["-c", "import sys; sys.exit(0 if sys.version_info >= (3, 7) else 1)"], { on: null, timeout: 4000 }).catch(() => null);
-    if (result?.code === 0) return bin;
+    const result = await exec(bin, ["-c", "import sys; sys.stdout.write('PIXEL_HQ_PYTHON' if sys.version_info >= (3, 7) else '')"], { on: null, timeout: 4000 }).catch(() => null);
+    if (result?.code === 0 && result.stdout?.trim().endsWith("PIXEL_HQ_PYTHON")) return bin;
   }
   return null;
 }

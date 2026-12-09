@@ -79,6 +79,7 @@ HISTORY_FILE = os.path.join(CACHE_DIR, "history.json")
 COOKIES_FILE = os.path.join(CACHE_DIR, "cookies.txt")
 SC_CLIENT_ID_FILE = os.path.join(CACHE_DIR, "sc_client_id.txt")
 LOG_FILE = os.path.join(CACHE_DIR, "player.log")
+TOOLS_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))), "tools")
 
 def log_debug(msg):
     try:
@@ -619,6 +620,8 @@ def player_candidates():
             r"C:\Program Files\ffmpeg\bin\ffplay.exe",
             r"C:\ProgramData\chocolatey\bin\ffplay.exe",
             os.path.expanduser(r"~\scoop\shims\ffplay.exe"),
+            os.path.join(TOOLS_DIR, "ffplay.exe"),
+            os.path.join(TOOLS_DIR, "mpv.exe"),
         ]
         yield from (path for path in locations if os.path.isfile(path))
         winget_pkgs = os.path.expanduser(r"~\AppData\Local\Microsoft\WinGet\Packages")
@@ -650,6 +653,7 @@ def ytdlp_candidates():
         locations.extend((
             os.path.expanduser(r"~\AppData\Local\Microsoft\WinGet\Links\yt-dlp.exe"),
             os.path.expanduser(r"~\scoop\shims\yt-dlp.exe"),
+            os.path.join(TOOLS_DIR, exe_name),
         ))
     elif sys.platform == "darwin":
         locations.extend(("/opt/homebrew/bin/yt-dlp", "/usr/local/bin/yt-dlp"))

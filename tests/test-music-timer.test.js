@@ -331,6 +331,7 @@ async function testLinuxAndWindowsInstallProgress() {
       shared: (key) => values.get(key),
       setShared: (key, value) => values.set(key, value),
       exec: async (command, args) => {
+        if (String(args.at(-1)).includes("Get-Command winget")) return { code: 0 };
         calls.push([command, args]);
         if (args[0] === "-c" && (command === "python3" || command === "python")) throw new Error("Python unavailable");
         if (command === "/usr/bin/tail" || args.at(-1).includes("Get-Content")) {
@@ -601,6 +602,9 @@ async function testWindowsSetupRecovery() {
   let recoveredPlayer = null;
   let downloadFails = false;
   let downloadCount = 0;
+  let wingetAvailable = true;
+  let installScriptFails = false;
+  let installLogRemovals = 0;
   const installedPackages = [];
   const context = {
     View: class {},
@@ -641,20 +645,28 @@ async function testWindowsSetupRecovery() {
           if (registryLookup) await registryLookup;
           return { code: 0, stdout: installed ? `${python}\r\n` : "" };
         }
-        if (script.includes("Start-Process")) {
+        if (script.includes("Start-Process") && script.includes("-NoExit")) {
           terminalCommand = script;
           return { code: 0 };
         }
-        if (script.includes("Remove-Item")) return { code: 0 };
+        if (script.includes("Get-Command winget")) return { code: wingetAvailable ? 0 : 1 };
+        if (script.includes("Remove-Item")) { installLogRemovals += 1; return { code: 0 }; }
         assert.ok(script.includes(`${appPath.replace(/'/g, "''")}\\.music-install-`));
-        const packages = Array.from(script.matchAll(/\$wingetArgs \+ @\('([^']+)'/g), ([, name]) => name);
+        const wingetPackages = Array.from(script.matchAll(/\$wingetArgs \+ @\('([^']+)'/g), ([, name]) => name);
+        const directPackages = Array.from(script.matchAll(/Invoke-DirectDownload '([^']+)'/g), ([, name]) => name);
+        const packages = [...wingetPackages, ...directPackages];
         assert.ok(packages.length);
         installedPackages.push(packages);
+        if (directPackages.includes("python")) assert.ok(script.includes("python-3.13.5-amd64.exe"));
+        if (directPackages.includes("ffmpeg")) assert.ok(script.includes("gyan.dev/ffmpeg/builds/ffmpeg-release-essentials.zip"));
+        if (directPackages.includes("yt-dlp")) assert.ok(script.includes("yt-dlp/releases/latest/download/yt-dlp.exe"));
+        if (installScriptFails) return { code: 1 };
         if (packages.includes("Python.Python.3.13")) {
           assert.match(script, /\$wingetArgs \+ @\('Python\.Python\.3\.13', '--scope', 'user'\)/);
           installed = true;
         }
-        if (packages.includes("Gyan.FFmpeg")) hasPlayer = true;
+        if (packages.includes("python")) installed = true;
+        if (packages.includes("Gyan.FFmpeg") || packages.includes("ffmpeg")) hasPlayer = true;
         return { code: 0 };
       }
       if (bin === "python" && args[0] === "-c") {
@@ -847,6 +859,36 @@ async function testWindowsSetupRecovery() {
   assert.match(music.installSuccess, /MusicBox was restored/);
   console.log("PASS: Windows setup shows immediate click feedback, announces results and errors, and uses Windows Python with a WSL terminal");
   console.log("PASS: Auto-Install recovers missing MusicBox files and retries failed downloads without reinstalling working dependencies");
+
+  wingetAvailable = false;
+  installed = false;
+  hasPlayer = false;
+  playerMissing = false;
+  recoveredPlayer = null;
+  assert.match(readFileSync(new URL("../mods/company-music/find-python.ps1", import.meta.url), "utf8"), /Programs\\Python/);
+  assert.ok(source.includes("windowsAbsolutePythonPaths"), "music mod must probe absolute Python paths without PowerShell");
+  await music.checkDeps(cx);
+  assert.equal(music.depStatus.has_winget, false);
+  click("⚡ Auto-Install (direct download)");
+  await cx.task;
+  assert.deepEqual(installedPackages.slice(-2), [["python"], ["ffmpeg", "yt-dlp"]]);
+  assert.equal(music.depStatus.has_player, true);
+  assert.equal(music.installSuccess, "Audio engine is ready.");
+  hasPlayer = false;
+  await music.checkDeps(cx);
+  await click("🖥️ Open PowerShell");
+  assert.match(music.installMsg, /WinGet was not found\. Click Auto-Install to download the dependencies directly\./);
+
+  const removalsBefore = installLogRemovals;
+  installScriptFails = true;
+  installed = false;
+  await music.checkDeps(cx);
+  click("⚡ Auto-Install (direct download)");
+  await cx.task;
+  assert.match(music.installMsg, /Automatic installation failed\. Use the setup guide to install manually\. Setup log kept at .*\.music-install-.*\.log\./);
+  assert.equal(installLogRemovals, removalsBefore);
+  installScriptFails = false;
+  console.log("PASS: Windows setup falls back to direct downloads when WinGet is unavailable, blocks winget terminals, and keeps the install log on failure");
 }
 
 async function testMusicBoxSearchFlow() {

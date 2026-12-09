@@ -16,7 +16,7 @@ async function ensureMusicHotkey(cx) {
   try {
     const home = appHome();
     if (!home) return;
-    const path = `${home}/keys.json`;
+    const path = pathFromAppHome("keys.json", home);
     const raw = await readTextFile(path).catch(() => null);
     if (!raw) return;
     const parsed = JSON.parse(raw);
@@ -56,8 +56,15 @@ function isMusicBoxDisabled() {
 
 let detectedPythonBin = null;
 
+function pathFromAppHome(path, home = appHome()) {
+  if (/^[a-z]:[\\/]|^\\\\/i.test(home)) {
+    return `${home.replace(/[\\/]+$/, "")}/${path}`.replace(/\//g, "\\");
+  }
+  return `${home.replace(/\/+$/, "")}/${path}`;
+}
+
 async function windowsPythonPaths() {
-  const script = await readTextFile(`${appHome()}/mods/company-music/find-python.ps1`).catch(() => null);
+  const script = await readTextFile(pathFromAppHome("mods/company-music/find-python.ps1")).catch(() => null);
   if (!script) return [];
   const result = await exec("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", script], { on: null, timeout: 4000 }).catch(() => null);
   return result?.stdout?.trim().split(/\r?\n/).filter(Boolean) ?? [];
@@ -88,7 +95,7 @@ async function getPythonBin() {
 async function runPlayer(args, timeout = 15000) {
   const bin = await getPythonBin();
   if (!bin) return null;
-  const script = `${appHome()}/mods/company-music/player.py`;
+  const script = pathFromAppHome("mods/company-music/player.py");
   const r = await exec(bin, [script, ...args], { on: null, timeout }).catch(() => null);
   if (!r?.stdout) return null;
   try {

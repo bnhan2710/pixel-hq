@@ -44,6 +44,10 @@ test("saved sessions keep child rows inline and open the selected provider once"
     folder, terminal: null, children: [child] };
   const codex = { ...parent, id: "codex:code", cliId: "code", provider: "codex", title: "Codex task", children: [] };
   const gemini = { ...codex, id: "gemini:gem", cliId: "gem", provider: "gemini", title: "Gemini task" };
+  const pi = { ...codex, id: "pi:one", cliId: "one", provider: "pi", title: "Pi task",
+    piCommand: "pi", sessionPath: "/saved sessions/pi/one.jsonl" };
+  const omp = { ...pi, id: "pi:two", cliId: "two", piCommand: "omp", sessionPath: "/saved sessions/omp/two.jsonl" };
+  const opencode = { ...codex, id: "opencode:ses_abc", cliId: "ses_abc", provider: "opencode", title: "OpenCode task" };
   const calls = [];
   let query = "";
   let scan;
@@ -55,7 +59,7 @@ test("saved sessions keep child rows inline and open the selected provider once"
       assert.equal(bin, "python3");
       assert.equal(script, "/app/mods/company-agents/session-history.py");
       assert.deepEqual(JSON.parse(args).folders, [folder]);
-      return { code: 0, stdout: JSON.stringify([parent, codex, gemini]) };
+      return { code: 0, stdout: JSON.stringify([parent, codex, gemini, pi, omp, opencode]) };
     },
     focused: () => ({ cwd: folder, terminal: "t1" }),
     home: () => "/home",
@@ -80,7 +84,8 @@ test("saved sessions keep child rows inline and open the selected provider once"
   assert.equal(list.render(cx, {}), null);
   await scan;
   assert.deepEqual(rows(render()), ["session-open-claude:parent", "session-open-claude:child",
-    "session-open-codex:code", "session-open-gemini:gem"]);
+    "session-open-codex:code", "session-open-gemini:gem", "session-open-pi:one", "session-open-pi:two",
+    "session-open-opencode:ses_abc"]);
   click("session-fold-claude:parent");
   assert.ok(!rows(render()).includes("session-open-claude:child"));
 
@@ -98,9 +103,19 @@ test("saved sessions keep child rows inline and open the selected provider once"
   click("session-provider-gemini");
   assert.deepEqual(rows(render()), ["session-open-gemini:gem"]);
   await click("session-open-gemini:gem");
+  click("session-provider-pi");
+  assert.deepEqual(rows(render()), ["session-open-pi:one", "session-open-pi:two"]);
+  await click("session-open-pi:one");
+  await click("session-open-pi:two");
+  click("session-provider-opencode");
+  assert.deepEqual(rows(render()), ["session-open-opencode:ses_abc"]);
+  await click("session-open-opencode:ses_abc");
   assert.deepEqual(calls.map(({ name, args }) => [name, args.folder, args.argv]), [
     ["tab.new", folder, ["/opt/tools/codex", "--no-daemon", "--profile", "work", "resume", "code"]],
     ["tab.new", folder, ["gemini", "--resume", "gem"]],
+    ["tab.new", folder, ["pi", "--session", pi.sessionPath]],
+    ["tab.new", folder, ["omp", "--session", omp.sessionPath]],
+    ["tab.new", folder, ["opencode", "--session", "ses_abc"]],
   ]);
 });
 

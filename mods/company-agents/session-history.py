@@ -1,15 +1,17 @@
-"""Read resumable local Claude, Codex, and Gemini sessions for one project."""
+"""Read resumable local coding-agent sessions for one project."""
 
 import hashlib
 import json
 import os
 import re
 import shutil
+import sqlite3
 import subprocess
 import sys
 import tempfile
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
 from datetime import datetime
 from pathlib import Path
 from uuid import UUID
@@ -224,6 +226,53 @@ def claude_rows(config, desktop_dir, roots):
                        parent_id=parent_id(record), local_id=key)
 
 
+def pi_header(path):
+    # Read only the header of unrelated sessions. OMP can prefix it with a
+    # fixed-width title record; older files start directly with the header.
+    try:
+        with path.open("rb") as file:
+            header = json.loads(file.readline(READ_BYTES))
+            slot = None
+            if isinstance(header, dict) and header.get("type") == "title":
+                slot = header
+                header = json.loads(file.readline(READ_BYTES))
+    except (OSError, ValueError):
+        return {}
+    if not isinstance(header, dict) or header.get("type") != "session":
+        return {}
+    return {**header, "title": slot.get("title")} if slot else header
+
+
+def pi_rows(sessions_dir, roots, command="pi"):
+    for path in sessions_dir.glob("*/*.jsonl"):
+        header = pi_header(path)
+        cli_id = header.get("id")
+        cwd = header.get("cwd")
+        if not isinstance(cli_id, str) or not re.fullmatch(r"[a-zA-Z0-9._-]+", cli_id):
+            continue
+        folder = local_path(cwd)
+        try:
+            in_project = folder and "\0" not in cwd and is_in_project(folder, roots)
+        except (OSError, RuntimeError, ValueError):
+            # A malformed cwd or symlink loop belongs to this transcript alone.
+            continue
+        if not in_project:
+            continue
+        title = title_text(header.get("title"))
+        if not title:
+            head = json_lines(path)
+            title = next((name for entry in reversed(head + json_lines(path, end=True))
+                          if entry.get("type") == "session_info" and (name := title_text(entry.get("name")))), None)
+            if not title:
+                title = next((text for entry in head if entry.get("type") == "message"
+                              and isinstance(message := entry.get("message"), dict) and message.get("role") == "user"
+                              if (text := message_text(message.get("content")))), None)
+        row = make_row("pi", cli_id, folder, title or "Pi session", path)
+        if row:
+            yield {**row, "id": f"pi:omp:{cli_id}" if command == "omp" else row["id"],
+                   "piCommand": command, "sessionPath": row["_log"]}
+
+
 def codex_metadata(path):
     # Codex puts session_meta in the first line of a rollout. Read that line
     # before spending time on conversation events from unrelated projects.
@@ -338,6 +387,63 @@ def gemini_rows(config, roots, sandbox=None):
                 yield row
 
 
+def opencode_session_id(value):
+    return value if isinstance(value, str) and re.fullmatch(r"ses_[a-zA-Z0-9]+", value) else None
+
+
+def opencode_row(session_id, directory, title, parent, updated, path, roots):
+    cli_id = opencode_session_id(session_id)
+    folder = local_path(directory)
+    if not cli_id or not folder or "\0" in directory:
+        return None
+    try:
+        if not is_in_project(folder, roots):
+            return None
+    except (OSError, RuntimeError, ValueError):
+        return None
+    row = make_row("opencode", cli_id, folder, title or "OpenCode session", path,
+                   parent_id=opencode_session_id(parent))
+    if row and isinstance(updated, (int, float)) and 0 <= updated <= 2**53:
+        row["updated"] = updated / 1000
+    return row
+
+
+def opencode_rows(data, roots):
+    override = os.environ.get("OPENCODE_DB")
+    database = data / (override or "opencode.db")
+    if override == ":memory:":
+        return
+    if database.is_file():
+        try:
+            with closing(sqlite3.connect(database.resolve().as_uri() + "?mode=ro", uri=True, timeout=0.25)) as db:
+                has_v2 = db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='session_v2'").fetchone()
+                table = "session_v2" if has_v2 else "session"
+                for fields in db.execute(f"SELECT id, directory, title, parent_id, time_updated FROM {table} "
+                                         "WHERE time_archived IS NULL"):
+                    if row := opencode_row(*fields, database, roots):
+                        yield row
+        except sqlite3.Error:
+            pass
+        # Migrated JSON files can outlive deleted or archived database sessions.
+        return
+    if override:
+        return
+    for path in (data / "storage/session").glob("*/ses_*.json"):
+        try:
+            with path.open("rb") as file:
+                item = json.loads(file.read(READ_BYTES))
+        except (OSError, ValueError):
+            continue
+        if not isinstance(item, dict) or item.get("id") != path.stem:
+            continue
+        times = item.get("time", {})
+        if not isinstance(times, dict) or times.get("archived") is not None:
+            continue
+        if row := opencode_row(path.stem, item.get("directory"), item.get("title"), item.get("parentID"),
+                               times.get("updated", times.get("created")), path, roots):
+            yield row
+
+
 def gemini_session_marker(home, address):
     if isinstance(address, str) and re.fullmatch(r"t[a-z0-9]+", address):
         return home / ".cache/pixel-hq/gemini-sessions" / f"{address}.json"
@@ -408,8 +514,69 @@ def find_gemini_terminal(request, home):
             "uncertain": uncertain}
 
 
-def running_sessions(terminals, rows, claude_config, focused, gemini_home):
+def explicit_session(provider, argv):
+    flags = {"opencode": ("--session", "-s"), "pi": ("--session", "--session-id"),
+             "omp": ("--session", "--session-id", "--resume", "-r")}[provider]
+    for i, arg in enumerate(argv):
+        if arg == "--":
+            break
+        if isinstance(arg, str):
+            flag, equal, value = arg.partition("=")
+            if flag in flags:
+                if equal:
+                    return value
+                return argv[i + 1] if i + 1 < len(argv) else None
+    return None
+
+
+def opencode_displayed_session(label, pid):
+    # The label persists on the Herdr terminal after a foreground job exits.
+    match = re.fullmatch(r"([1-9][0-9]{0,9}):(ses_[A-Za-z0-9]+|none)", label) if isinstance(label, str) else None
+    if match and isinstance(pid, int) and pid > 0:
+        owner = int(match[1])
+        try:
+            if owner == pid or os.getpgid(owner) == os.getpgid(pid):
+                return match[2]
+        except (OSError, OverflowError):
+            pass
+    return None
+
+
+def omp_xdg_root(variable, default):
+    base = local_path(os.environ.get(variable))
+    return base / "omp" if base and (base / "omp").is_dir() else default
+
+
+def pi_live_session(provider, pid, sessions, lsof, home):
+    if not isinstance(pid, int) or pid <= 0:
+        return None
+    try:
+        opened = subprocess.run([lsof, "-a", "-p", str(pid), "-F0faln"],
+                                capture_output=True, text=True, errors="replace", timeout=1.25)
+    except (OSError, ValueError, subprocess.TimeoutExpired):
+        return None
+    if opened.returncode:
+        return None
+    owners = omp_xdg_root("XDG_STATE_HOME", home / ".omp") / "run/session-owners"
+    matches = set()
+    # NUL-delimited fields protect file names; a newline separates file records.
+    for record in opened.stdout.split("\0\n"):
+        fields = {field[0]: field[1:] for field in record.split("\0") if field}
+        name = fields.get("n", "")
+        if provider == "omp" and fields.get("l") == "W" and Path(name).parent == owners:
+            # One process may own multiple sessions. An unlisted lease still
+            # counts as an alternative and prevents an ambiguous association.
+            matches.add(sessions.get((provider, Path(name).name)))
+        elif fields.get("a") in ("w", "u") and (key := sessions.get((provider, name))):
+            matches.add(key)
+    return matches.pop() if len(matches) == 1 else None
+
+
+def running_sessions(terminals, rows, claude_config, focused, gemini_home, home=None):
     logs = {row["_log"]: row["id"] for row in rows if row["_log"] is not None}
+    # Pi accepts a transcript path or ID. Pi and OMP can keep copies with the same ID.
+    pi_sessions = {(row["piCommand"], value): row["id"] for row in rows if row["provider"] == "pi"
+                   for value in (row["sessionPath"], row["cliId"])}
     available = {row["id"] for row in rows}
     lsof = shutil.which("lsof") or "/usr/sbin/lsof"
 
@@ -417,8 +584,23 @@ def running_sessions(terminals, rows, claude_config, focused, gemini_home):
         provider = term.get("provider")
         pid = term.get("pid")
         address = term.get("address")
-        if provider not in ("claude", "codex", "gemini") or not isinstance(address, str):
+        if provider not in ("claude", "codex", "gemini", "pi", "omp", "opencode") or not isinstance(address, str):
             return None
+
+        if provider == "opencode":
+            displayed = opencode_displayed_session(term.get("sessionLabel"), pid)
+            if displayed is not None:
+                key = f"opencode:{displayed}"
+                return (key, address) if key in available else None
+
+        if provider in ("pi", "omp", "opencode"):
+            value = explicit_session(provider, term.get("argv") or [])
+            key = None
+            if isinstance(value, str):
+                key = f"opencode:{value}" if provider == "opencode" else pi_sessions.get((provider, value))
+            if key is None and provider in ("pi", "omp") and pi_sessions:
+                key = pi_live_session(provider, pid, pi_sessions, lsof, home or Path.home())
+            return (key, address) if key in available else None
 
         def identity(value):
             return f"{provider}:{value}" if (value := session_uuid(value)) else None
@@ -502,12 +684,16 @@ def load_sessions(request, home):
     codex = Path(os.environ.get("CODEX_HOME") or home / ".codex").expanduser()
     gemini_home = gemini_home_folder(home)
     desktop = home / "Library/Application Support/Claude/claude-code-sessions"
+    xdg_data = Path(os.environ.get("XDG_DATA_HOME") or home / ".local/share").expanduser()
     rows = {}
     providers = (
         claude_rows(claude, desktop, roots),
         codex_rows(codex, roots),
         gemini_rows(gemini_home / ".gemini", roots),
         gemini_rows(gemini_home / ".cache/.gemini", roots, sandbox="sandbox-exec"),
+        pi_rows(home / ".pi/agent/sessions", roots),
+        pi_rows(omp_xdg_root("XDG_DATA_HOME", home / ".omp/agent") / "sessions", roots, "omp"),
+        opencode_rows(xdg_data / "opencode", roots),
     )
     for source in providers:
         try:
@@ -520,7 +706,7 @@ def load_sessions(request, home):
         except OSError:
             # A disappearing or unreadable store must not hide other histories.
             continue
-    live = running_sessions(request.get("live") or [], list(rows.values()), claude, request.get("focused"), gemini_home)
+    live = running_sessions(request.get("live") or [], list(rows.values()), claude, request.get("focused"), gemini_home, home)
     for key, row in rows.items():
         row.pop("_log")
         row["terminal"] = live.get(key)

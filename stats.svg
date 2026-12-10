@@ -15,11 +15,11 @@
 <rect x="456" y="52" width="204" height="60" fill="#181825" stroke="#45475a" stroke-width="2"><title>people who starred it</title></rect>
 <rect x="456" y="52" width="4" height="60" fill="#f9e2af"/>
 <text x="474" y="74" font-size="10" fill="#7f849c" letter-spacing="1" font-weight="700">STARS</text>
-<text x="474" y="100" font-size="26" font-weight="700" fill="#f9e2af">101</text>
+<text x="474" y="100" font-size="26" font-weight="700" fill="#f9e2af">105</text>
 <rect x="672" y="52" width="204" height="60" fill="#181825" stroke="#45475a" stroke-width="2"><title>copies made to remix it</title></rect>
 <rect x="672" y="52" width="4" height="60" fill="#cba6f7"/>
 <text x="690" y="74" font-size="10" fill="#7f849c" letter-spacing="1" font-weight="700">FORKS</text>
-<text x="690" y="100" font-size="26" font-weight="700" fill="#cba6f7">25</text>
+<text x="690" y="100" font-size="26" font-weight="700" fill="#cba6f7">26</text>
 <rect x="24" y="124" width="300" height="152" fill="#181825" stroke="#45475a" stroke-width="2"/>
 <text x="36" y="144" font-size="10" fill="#cdd6f4" letter-spacing="1" font-weight="700">GROWTH · VIEWS AND CLONES</text>
 <line x1="58" x2="310" y1="250.0" y2="250.0" stroke="#45475a" stroke-width="1" opacity="0.5"/>
@@ -100,7 +100,7 @@
 <text x="294.3" y="194.0" font-size="10" font-weight="700" fill="#89b4fa">6,414 views</text>
 <text x="294.3" y="206.0" font-size="10" font-weight="700" fill="#a6e3a1">5,618 clones</text>
 <rect x="336" y="124" width="300" height="152" fill="#181825" stroke="#45475a" stroke-width="2"/>
-<text x="348" y="144" font-size="10" fill="#cdd6f4" letter-spacing="1" font-weight="700">STARS · 101 PEOPLE</text>
+<text x="348" y="144" font-size="10" fill="#cdd6f4" letter-spacing="1" font-weight="700">STARS · 105 PEOPLE</text>
 <line x1="370" x2="622" y1="250.0" y2="250.0" stroke="#45475a" stroke-width="1" opacity="0.5"/>
 <text x="364" y="253.0" font-size="9" fill="#7f849c" text-anchor="end">0</text>
 <line x1="370" x2="622" y1="219.3" y2="219.3" stroke="#45475a" stroke-width="1" opacity="0.5"/>
@@ -115,8 +115,8 @@
 <text x="558.9" y="264" font-size="9" fill="#7f849c" text-anchor="middle">3/12</text>
 <text x="614.0" y="264" font-size="9" fill="#7f849c" text-anchor="middle">10/12</text>
 <g shape-rendering="geometricPrecision">
-<polygon points="378.0,250 378.0,250.0 385.9,245.1 393.7,240.8 401.6,237.7 409.5,235.9 417.3,235.3 425.2,232.2 433.1,231.0 440.9,229.8 448.8,225.5 456.7,222.4 464.5,219.3 472.4,218.1 480.3,216.9 488.1,213.8 496.0,211.4 503.9,209.5 511.7,207.7 519.6,206.5 527.5,205.8 535.3,203.4 543.2,200.3 551.1,199.1 558.9,197.9 566.8,196.0 574.7,196.0 582.5,196.0 590.4,194.2 598.3,192.3 606.1,189.9 614.0,188.1 614.0,250" fill="#f9e2af" opacity="0.15"/>
-<polyline points="378.0,250.0 385.9,245.1 393.7,240.8 401.6,237.7 409.5,235.9 417.3,235.3 425.2,232.2 433.1,231.0 440.9,229.8 448.8,225.5 456.7,222.4 464.5,219.3 472.4,218.1 480.3,216.9 488.1,213.8 496.0,211.4 503.9,209.5 511.7,207.7 519.6,206.5 527.5,205.8 535.3,203.4 543.2,200.3 551.1,199.1 558.9,197.9 566.8,196.0 574.7,196.0 582.5,196.0 590.4,194.2 598.3,192.3 606.1,189.9 614.0,188.1" fill="none" stroke="#f9e2af" stroke-width="2.5" stroke-linejoin="round" stroke-linecap="round"/>
+<polygon points="378.0,250 378.0,250.0 385.9,245.1 393.7,240.8 401.6,237.7 409.5,235.9 417.3,235.3 425.2,232.2 433.1,231.0 440.9,229.8 448.8,225.5 456.7,222.4 464.5,219.3 472.4,218.1 480.3,216.9 488.1,213.8 496.0,211.4 503.9,209.5 511.7,207.7 519.6,206.5 527.5,205.8 535.3,203.4 543.2,200.3 551.1,199.1 558.9,197.9 566.8,196.0 574.7,196.0 582.5,196.0 590.4,194.2 598.3,192.3 606.1,189.9 614.0,185.6 614.0,250" fill="#f9e2af" opacity="0.15"/>
+<polyline points="378.0,250.0 385.9,245.1 393.7,240.8 401.6,237.7 409.5,235.9 417.3,235.3 425.2,232.2 433.1,231.0 440.9,229.8 448.8,225.5 456.7,222.4 464.5,219.3 472.4,218.1 480.3,216.9 488.1,213.8 496.0,211.4 503.9,209.5 511.7,207.7 519.6,206.5 527.5,205.8 535.3,203.4 543.2,200.3 551.1,199.1 558.9,197.9 566.8,196.0 574.7,196.0 582.5,196.0 590.4,194.2 598.3,192.3 606.1,189.9 614.0,185.6" fill="none" stroke="#f9e2af" stroke-width="2.5" stroke-linejoin="round" stroke-linecap="round"/>
 <circle cx="378.0" cy="250.0" r="3" fill="#11111b" stroke="#f9e2af" stroke-width="2"><title>2026-11-10: 0</title></circle>
 <circle cx="385.9" cy="245.1" r="3" fill="#11111b" stroke="#f9e2af" stroke-width="2"><title>2026-11-11: 8</title></circle>
 <circle cx="393.7" cy="240.8" r="3" fill="#11111b" stroke="#f9e2af" stroke-width="2"><title>2026-11-12: 15</title></circle>
@@ -145,9 +145,9 @@
 <circle cx="590.4" cy="194.2" r="3" fill="#11111b" stroke="#f9e2af" stroke-width="2"><title>2026-12-07: 91</title></circle>
 <circle cx="598.3" cy="192.3" r="3" fill="#11111b" stroke="#f9e2af" stroke-width="2"><title>2026-12-08: 94</title></circle>
 <circle cx="606.1" cy="189.9" r="3" fill="#11111b" stroke="#f9e2af" stroke-width="2"><title>2026-12-09: 98</title></circle>
-<circle cx="614.0" cy="188.1" r="3" fill="#11111b" stroke="#f9e2af" stroke-width="2"><title>2026-12-10: 101</title></circle>
+<circle cx="614.0" cy="185.6" r="3" fill="#11111b" stroke="#f9e2af" stroke-width="2"><title>2026-12-10: 105</title></circle>
 </g>
-<text x="606.0" y="178.1" font-size="10" font-weight="700" fill="#f9e2af" text-anchor="end">101 stars</text>
+<text x="606.0" y="175.6" font-size="10" font-weight="700" fill="#f9e2af" text-anchor="end">105 stars</text>
 <rect x="648" y="124" width="228" height="152" fill="#181825" stroke="#45475a" stroke-width="2"/>
 <text x="660" y="144" font-size="10" fill="#cdd6f4" letter-spacing="1" font-weight="700">SOURCES · 14 DAYS</text>
 <text x="660" y="169" font-size="11" fill="#cdd6f4">Herdr gallery</text>

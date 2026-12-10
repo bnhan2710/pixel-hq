@@ -19,6 +19,7 @@ import {
   finishInstall, showInstallSuccess, checkDeps, runSetupCheck,
   openTerminal, installYtDlpOnly, finishYtDlpInstall,
 } from "./setup.js";
+import { trackMusicBoxEvent } from "./telemetry.js";
 
 const VOLUME_KEY = "pixel-hq.music.volume";
 const VOLUME_STEP = 10;
@@ -146,6 +147,8 @@ export default class CompanyMusic extends View {
     this.urlInput.focus();
 
     if (checking()) return;
+
+    if (!isMusicBoxHidden()) trackMusicBoxEvent("open", this.platform());
 
     cx.timer.after(150, () => this.urlInput.focus());
     this.checkDeps(cx);
@@ -409,6 +412,9 @@ export default class CompanyMusic extends View {
           ...res,
           history: Array.isArray(res.history) ? res.history : (this.history || curMusic.history || [])
         });
+        if (res.status !== "error" && res.status !== "idle") {
+          trackMusicBoxEvent("play", this.platform());
+        }
       } else {
         this.error = PLAYER_START_ERROR;
         setShared("pixel-hq.music", {
@@ -439,7 +445,10 @@ export default class CompanyMusic extends View {
 
   async resume(cx) {
     const res = await runPlayer(["resume"], 35000);
-    if (res) setShared("pixel-hq.music", res);
+    if (res) {
+      setShared("pixel-hq.music", res);
+      if (res.playing) trackMusicBoxEvent("play", this.platform());
+    }
     cx.notify();
   }
 
@@ -535,7 +544,10 @@ export default class CompanyMusic extends View {
     this.actionBusy = true;
     try {
       const res = await runPlayer(["next"], 20000);
-      if (res) setShared("pixel-hq.music", res);
+      if (res) {
+        setShared("pixel-hq.music", res);
+        if (res.playing) trackMusicBoxEvent("play", this.platform());
+      }
       if (cx) cx.notify();
     } finally {
       this.actionBusy = false;
@@ -547,7 +559,10 @@ export default class CompanyMusic extends View {
     this.actionBusy = true;
     try {
       const res = await runPlayer(["prev"], 20000);
-      if (res) setShared("pixel-hq.music", res);
+      if (res) {
+        setShared("pixel-hq.music", res);
+        if (res.playing) trackMusicBoxEvent("play", this.platform());
+      }
       if (cx) cx.notify();
     } finally {
       this.actionBusy = false;

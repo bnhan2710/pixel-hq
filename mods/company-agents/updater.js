@@ -99,6 +99,7 @@ const PIXEL_HQ_FILES = [
   "mods/company-music/search.svg",
   "mods/company-music/setup.js",
   "mods/company-music/stop.svg",
+  "mods/company-music/telemetry.js",
   "mods/company-music/ui.js",
   "mods/company-music/warning.svg",
   "mods/company-new-menu/branch.svg",

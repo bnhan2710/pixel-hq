@@ -23,7 +23,7 @@ function runModule(code, context) {
 
 function musicRawSource() {
   const read = (name) => readFileSync(new URL(`../mods/company-music/${name}`, import.meta.url), "utf8");
-  return ["deps.js", "ui.js", "guide.js", "search.js", "setup.js", "main.js"]
+  return ["deps.js", "ui.js", "telemetry.js", "guide.js", "search.js", "setup.js", "main.js"]
     .filter((name) => existsSync(new URL(`../mods/company-music/${name}`, import.meta.url)))
     .map((name) => read(name))
     .join("\n");
@@ -1112,6 +1112,76 @@ async function testMusicBoxSearchFlow() {
   console.log("PASS: MusicBox Omnibox URL/search routing, reopen persistence, clear reset, race-condition guard, and render states verified");
 }
 
+async function testMusicBoxTelemetry() {
+  const store = new Map();
+  const requests = [];
+  let telemetryConfig = { enabled: true, setting: true, off_because: null };
+  let appSettings = {};
+  let isChecking = false;
+  let shouldReject = false;
+  const storage = {
+    getItem: (key) => (store.has(key) ? store.get(key) : null),
+    setItem: (key, value) => store.set(key, String(value)),
+    removeItem: (key) => store.delete(key),
+  };
+  const sharedValues = new Map([["pixel-hq.updated", { version: "1.8.21" }]]);
+  const trackMusicBoxEvent = runModule(musicModuleSource("\ntrackMusicBoxEvent"), {
+    View: class {},
+    localStorage: storage,
+    shared: (key) => sharedValues.get(key),
+    checking: () => isChecking,
+    settings: () => appSettings,
+    telemetry: () => telemetryConfig,
+    fetch: async (url, options) => {
+      if (shouldReject) throw new Error("network down");
+      requests.push({ url, options });
+      return { ok: true, status: 202 };
+    },
+  });
+
+  trackMusicBoxEvent("open", "windows");
+  trackMusicBoxEvent("open", "windows");
+  trackMusicBoxEvent("play", "windows");
+  trackMusicBoxEvent("play", "windows");
+  await new Promise(setImmediate);
+
+  assert.strictEqual(requests.length, 2);
+  const first = JSON.parse(requests[0].options.body);
+  const second = JSON.parse(requests[1].options.body);
+  assert.strictEqual(requests[0].url, "https://pixel-hq-telemetry.pixel-hq-analytics.workers.dev/ping");
+  assert.match(first.id, /^[0-9a-f-]{36}$/i);
+  assert.strictEqual(first.id, second.id);
+  assert.deepStrictEqual(
+    { event: first.event, os: first.os, version: first.version },
+    { event: "open", os: "windows", version: "1.8.21" },
+  );
+  assert.deepStrictEqual(
+    { event: second.event, os: second.os, version: second.version },
+    { event: "play", os: "windows", version: "1.8.21" },
+  );
+
+  store.delete("pixel-hq.musicbox.telemetry.sent.open");
+  telemetryConfig = { enabled: false, setting: false, off_because: "DO_NOT_TRACK" };
+  trackMusicBoxEvent("open", "windows");
+  telemetryConfig = { enabled: true, setting: true, off_because: null };
+  appSettings = { telemetry: false };
+  trackMusicBoxEvent("open", "windows");
+  appSettings = {};
+  isChecking = true;
+  trackMusicBoxEvent("open", "windows");
+  isChecking = false;
+  storage.setItem("pixel-hq.musicbox.telemetry.disabled", "true");
+  trackMusicBoxEvent("open", "windows");
+  assert.strictEqual(requests.length, 2);
+
+  storage.removeItem("pixel-hq.musicbox.telemetry.disabled");
+  shouldReject = true;
+  trackMusicBoxEvent("open", "linux");
+  await new Promise(setImmediate);
+
+  console.log("PASS: MusicBox telemetry sends daily deduplicated anonymous pings and respects opt-out");
+}
+
 console.log("=== Running Music Timer & Progression Tests ===");
 testFormatTime();
 testTimerNoDoubleCountingAcrossTicks();
@@ -1125,3 +1195,4 @@ await testWindowsSetupRecovery();
 testMusicBoxDisableToggle();
 testMusicBoxHotkeyAndNotification();
 await testMusicBoxSearchFlow();
+await testMusicBoxTelemetry();

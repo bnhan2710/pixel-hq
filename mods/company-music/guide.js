@@ -28,7 +28,7 @@ export function renderSetupGuide(self, t) {
         .h(22)
         .px(8)
         .items_center()
-        .children(box(isCopied ? "#a6e3a1" : "#45475a", isCopied ? "#a6e3a122" : "#313244", "#11111b"))
+        .children(box(isCopied ? "#a6e3a1" : "#45475a", isCopied ? "#22362b" : "#313244", "#11111b"))
         .cursor_pointer()
         .hover((s) => s.text_color("#ffffff"))
         .on_click((_e, cx) => {

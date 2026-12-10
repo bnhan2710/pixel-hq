@@ -1122,7 +1122,7 @@ export default class CompanyMusic extends View {
                     .px(9)
                     .items_center()
                     .cursor_pointer()
-                    .children(box("#a6e3a1", "#a6e3a122", "#11111b"))
+                    .children(box("#a6e3a1", "#22362b", "#11111b"))
                     .hover((s) => s.text_color("#ffffff"))
                     .on_click((_e, cx) => this.resume(cx))
                     .child(
@@ -1140,12 +1140,12 @@ export default class CompanyMusic extends View {
                     .px(9)
                     .items_center()
                     .cursor_pointer()
-                    .children(box("#f38ba8", "#f38ba822", "#11111b"))
+                    .children(box("#f38ba8", "#2a1620", "#11111b"))
                     .hover((s) => s.text_color("#ffffff"))
                     .on_click((_e, cx) => this.stop(cx))
                     .child(
                       h_flex().gap(4).items_center()
-                        .child(svg("mods/company-music/stop.svg").size(11).text_color("#11111b"))
+                        .child(svg("mods/company-music/stop.svg").size(11).text_color("#f38ba8"))
                         .child(div().text_size(9.5).font_family(MONO).font_bold().text_color("#f38ba8").child("STOP")),
                     ),
                 ),

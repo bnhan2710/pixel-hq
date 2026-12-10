@@ -698,7 +698,7 @@ def extract_stream_info(url):
         extra_args.extend(["--cookies", COOKIES_FILE])
     try:
         r = run_cmd(
-            [*cmd, "--encoding", "utf-8", "--no-warnings", "--no-playlist", *extra_args, "--extractor-args", "youtube:player_client=ios,android,web", "-f", "ba/b", "--print", "%(title)s", "--print", "%(duration)s", "-g", clean_url],
+            [*cmd, "--encoding", "utf-8", "--no-warnings", "--no-playlist", *extra_args, "-f", "ba/b", "--print", "%(title)s", "--print", "%(duration)s", "-g", clean_url],
             capture_output=True,
             text=True,
             encoding="utf-8",

@@ -662,6 +662,7 @@ def test_15_cookies_file_integration():
 
             player.extract_stream_info("https://www.youtube.com/watch?v=xyz")
             assert len(captured_commands) == 2
+            assert not any("player_client=" in arg for arg in captured_commands[0])
             assert "--cookies" in captured_commands[1]
             cookie_idx = captured_commands[1].index("--cookies")
             assert captured_commands[1][cookie_idx + 1] == cookies_path

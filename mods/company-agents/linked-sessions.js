@@ -123,7 +123,7 @@ export async function setupGeminiSessionHook() {
 }
 
 export class SessionHistory {
-  constructor() {
+  constructor(search) {
     this.provider = "all";
     this.result = null;
     this.folded = new Set();
@@ -131,8 +131,11 @@ export class SessionHistory {
     this.pending = false;
     this.requestKey = null;
     this.lastScan = 0;
-    this.search = InputState.new({ placeholder: "Find a session" });
-    this.search.on("change", (_event, cx) => cx.notify());
+    if (search) this.search = search;
+    else {
+      this.search = InputState.new({ placeholder: "Find a session" });
+      this.search.on("change", (_event, cx) => cx.notify());
+    }
   }
 
   refresh(cx, periodic = false, request = sessionContext()) {

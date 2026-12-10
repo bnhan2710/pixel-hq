@@ -93,8 +93,8 @@ def send_esc():
 # Ensure clean state
 send_esc()
 
-print("  2. Testing Floor Switcher modal (Ctrl+P)...")
-send_key('^p')
+print("  2. Testing Floor Switcher modal (Ctrl+`)...")
+send_key('^`')
 time.sleep(0.3)
 send_esc()
 print("     ✓ Floor Switcher opened and dismissed cleanly.")

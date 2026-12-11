@@ -30,7 +30,7 @@ export default class Agents extends View {
         else if (shared("pixel-hq.new-version")) await executePixelHqUpdate(cx);
       });
       if (props()?.checkUpdate) cx.spawn(async (cx) => {
-        await checkPixelHqUpdate(true, true);
+        await checkPixelHqUpdate(true, true, cx);
         cx.notify();
       });
       return;
@@ -127,9 +127,9 @@ export default class Agents extends View {
     cx.timer.every(5000, (cx) => this.announceHermes(cx));
     if (!checking()) cx.spawn(async (cx) => {
       await restorePixelHqUpdate(cx);
-      await checkPixelHqUpdate(true);
+      await checkPixelHqUpdate(true, false, cx);
     });
-    cx.timer.every(6 * 3600 * 1000, (cx) => checkPixelHqUpdate(true).then(() => cx.notify()).catch(() => {}));
+    cx.timer.every(6 * 3600 * 1000, (cx) => checkPixelHqUpdate(true, false, cx).then(() => cx.notify()).catch(() => {}));
     // Now and then (every 14 to 32 s) one idle pet steps out beside its desk for about 3.6 s, then comes back.
     this.out = null;
     this.breakerList = [];
@@ -635,7 +635,7 @@ export default class Agents extends View {
 
   checkForUpdate(cx) {
     cx.spawn(async (cx) => {
-      await checkPixelHqUpdate(true, true);
+      await checkPixelHqUpdate(true, true, cx);
       cx.notify();
     });
   }

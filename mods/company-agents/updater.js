@@ -162,13 +162,20 @@ function pathFromAppHome(path) {
   return `${home.replace(/\/+$/, "")}/${path}`;
 }
 
-function retryDelay(ms) {
-  return typeof setTimeout === "function"
-    ? new Promise((resolve) => setTimeout(resolve, ms))
-    : Promise.resolve();
+async function retryDelay(ms, cx) {
+  if (typeof cx?.timer?.after === "function") {
+    try {
+      await new Promise((resolve) => cx.timer.after(ms, resolve));
+      return;
+    } catch {}
+  }
+  if (typeof setTimeout !== "function") return;
+  try {
+    await new Promise((resolve) => setTimeout(resolve, ms));
+  } catch {}
 }
 
-async function fetchWithRetry(url, init, active, read) {
+async function fetchWithRetry(url, init, active, read, cx) {
   for (let attempt = 0; ; attempt++) {
     if (active && !active()) throw new Error("The update expired. Try again.");
     try {
@@ -176,19 +183,19 @@ async function fetchWithRetry(url, init, active, read) {
       return read ? await read(res) : res;
     } catch (error) {
       if (attempt >= FETCH_RETRIES) throw error;
-      await retryDelay(FETCH_RETRY_BASE_DELAY * 2 ** attempt);
+      await retryDelay(FETCH_RETRY_BASE_DELAY * 2 ** attempt, cx);
     }
   }
 }
 
-async function github(ref, active) {
+async function github(ref, active, cx) {
   return fetchWithRetry(`${REPO_API}/${ref}`, {
     headers: { "User-Agent": "Pixel-HQ-Updater" },
-  }, active, (res) => res.ok ? res.json() : null);
+  }, active, (res) => res.ok ? res.json() : null, cx);
 }
 
-function fetchReleaseFile(commit, path, active, read) {
-  return fetchWithRetry(`${REPO_RAW}/${commit}/${path}`, undefined, active, read);
+function fetchReleaseFile(commit, path, active, read, cx) {
+  return fetchWithRetry(`${REPO_RAW}/${commit}/${path}`, undefined, active, read, cx);
 }
 
 function parseRelease(release) {
@@ -200,10 +207,10 @@ function parseRelease(release) {
   return { tag, version: tag.slice(1), notes: urgent ? body.slice(marker[0].length).trim() : body, isUrgent: urgent };
 }
 
-async function publishedReleases(active) {
+async function publishedReleases(active, cx) {
   const releases = [];
   for (let page = 1; ; page++) {
-    const batch = await github(`releases?per_page=100&page=${page}`, active);
+    const batch = await github(`releases?per_page=100&page=${page}`, active, cx);
     if (!Array.isArray(batch)) throw new Error("Could not read Pixel HQ releases from GitHub.");
     releases.push(...batch.map(parseRelease).filter(Boolean));
     if (batch.length < 100) return releases.sort((a, b) => compareVersions(b.version, a.version));
@@ -262,22 +269,22 @@ export function isUrgentUpdate(type) {
   return t === "critical" || t === "urgent" || t === "important" || t === "hotfix" || t === "1" || t === "major";
 }
 
-export async function checkPixelHqUpdate(notifyUser = true, forceNotify = false) {
-  if (!forceNotify) return runPixelHqUpdateCheck(notifyUser, false);
+export async function checkPixelHqUpdate(notifyUser = true, forceNotify = false, cx) {
+  if (!forceNotify) return runPixelHqUpdateCheck(notifyUser, false, cx);
   const checkingStamp = shared("pixel-hq.checking-update");
   if (checkingStamp && Date.now() - checkingStamp < 30000) return null;
   setShared("pixel-hq.checking-update", Date.now());
   try {
-    return await runPixelHqUpdateCheck(notifyUser, true);
+    return await runPixelHqUpdateCheck(notifyUser, true, cx);
   } finally {
     setShared("pixel-hq.checking-update", null);
   }
 }
 
-async function runPixelHqUpdateCheck(notifyUser, forceNotify) {
+async function runPixelHqUpdateCheck(notifyUser, forceNotify, cx) {
   const announce = notifyUser || forceNotify;
   try {
-    const releases = await publishedReleases();
+    const releases = await publishedReleases(undefined, cx);
     if (shared("pixel-hq.updating")?.expiresAt > Date.now()) {
       if (forceNotify) notify({
         title: "Update already in progress",
@@ -310,7 +317,7 @@ async function runPixelHqUpdateCheck(notifyUser, forceNotify) {
     setShared("pixel-hq.new-version", upd);
 
     if (announce && hasLegacyInstallInProgress(mine)) {
-      await executePixelHqUpdate();
+      await executePixelHqUpdate(cx);
       return upd;
     }
     const dismissed = shared("pixel-hq.dismissed-version");
@@ -345,8 +352,8 @@ async function runPixelHqUpdateCheck(notifyUser, forceNotify) {
   }
 }
 
-async function prepareUpdate(ref, active) {
-  const tree = await github(`git/trees/${ref}?recursive=1`, active).catch(() => null);
+async function prepareUpdate(ref, active, cx) {
+  const tree = await github(`git/trees/${ref}?recursive=1`, active, cx).catch(() => null);
   const files = !tree?.truncated && Array.isArray(tree?.tree) ? tree.tree
     .filter((file) => file.type === "blob" && /^(layouts|mods|themes)\//.test(file.path) &&
       file.path !== LEGACY_VERSION_FILE && !file.path.endsWith("README.md") && !file.path.endsWith(".png"))
@@ -365,7 +372,7 @@ async function prepareUpdate(ref, active) {
         if (res.status === 404 && !listed && path !== "mods/company-agents/main.js") return null;
         if (!res.ok) return { status: res.status };
         return { content: await res.text() };
-      });
+      }, cx);
       if (!file) return null;
       if (file.status) throw new Error(`HTTP ${file.status} while fetching ${path}`);
       const content = file.content;
@@ -476,7 +483,7 @@ export async function executePixelHqUpdate(cx, interrupted) {
     const active = () => shared("pixel-hq.updating")?.id === update.id && Date.now() < update.expiresAt;
     const installed = await Promise.race([readInstalledRelease(), deadline]);
     const previousVersion = interrupted?.previousVersion ?? installed.version;
-    const releases = interrupted?.release ? null : await Promise.race([publishedReleases(active), deadline]);
+    const releases = interrupted?.release ? null : await Promise.race([publishedReleases(active, cx), deadline]);
     const advertised = shared("pixel-hq.new-version")?.tag;
     const target = interrupted?.release ?? (advertised ? releases.find(({ tag }) => tag === advertised) : releases[0]);
     if (!target || compareVersions(target.version, LAST_LEGACY_VERSION) <= 0) throw new Error("No published Pixel HQ release is available.");
@@ -488,9 +495,9 @@ export async function executePixelHqUpdate(cx, interrupted) {
       ...target,
       releases: notesForUpgrade(releases, previousVersion, target.version),
     };
-    const ref = interrupted?.ref ?? (await Promise.race([github(`commits/refs/tags/${release.tag}`, active), deadline]))?.sha;
+    const ref = interrupted?.ref ?? (await Promise.race([github(`commits/refs/tags/${release.tag}`, active, cx), deadline]))?.sha;
     if (!/^[0-9a-f]{40}$/.test(ref)) throw new Error(`Could not resolve release tag ${release.tag}.`);
-    const changed = await Promise.race([prepareUpdate(ref, active), deadline]);
+    const changed = await Promise.race([prepareUpdate(ref, active, cx), deadline]);
     const installing = { ...update, ref, release, previousVersion, installing: true };
     if (changed.length && active()) setShared("pixel-hq.updating", installing);
     for (const file of changed) {

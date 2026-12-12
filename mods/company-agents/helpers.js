@@ -59,7 +59,8 @@ export const RANK = { blocked: 4, done: 3, working: 2, idle: 1 };
 // A sub-agent without a pane isn't in agents(): its raw word, error counting as
 // blocked. It's never done: it reports to its parent, and the parent's done is the news.
 export const kidStatus = (k, listed) => {
-  const s = listed.get(k.address) ?? k.status;
+  const raw = k?.status?.state ?? k?.status;
+  const s = listed?.get(k.address) ?? (raw ? String(raw) : null);
   return s === "error" ? "blocked" : s === "done" ? "idle" : s;
 };
 export const SORTS = [
@@ -70,22 +71,82 @@ export const sortOf = () => SORTS.find((s) => s.id === shared("agents.sort")) ??
 export const SECTION = { 4: "Needs you", 3: "Done", 2: "Working", 1: "Idle" };
 export const SECTION_STATUS = { 4: "blocked", 3: "done", 2: "working" };
 
+// Walks up `k.parent` (with cycle protection) to find the nearest ancestor agent in `agentByAddr`.
+export function ancestorAgentOf(k, termByAddr, agentByAddr) {
+  const seen = new Set([k?.address]);
+  let cur = k?.parent ?? null;
+  while (cur && !seen.has(cur)) {
+    seen.add(cur);
+    const ag = agentByAddr.get(cur);
+    if (ag) return ag;
+    cur = termByAddr.get(cur)?.parent ?? null;
+  }
+  return null;
+}
+
+// Live unplaced background sub-agents from `terminals()` (not in `agents()`) whose status is blocked or error.
+export function blockedSubAgents(all, list = agents()) {
+  const placed = new Set(list.map((a) => a.address));
+  const termByAddr = new Map(all.map((k) => [k.address, k]));
+  const agentByAddr = new Map(list.map((a) => [a.address, a]));
+  return all
+    .filter((k) => k.state === "live" && Boolean(k.parent) && !placed.has(k.address) && kidStatus(k) === "blocked")
+    .map((k) => {
+      const ancestor = ancestorAgentOf(k, termByAddr, agentByAddr);
+      return {
+        k,
+        address: k.address,
+        status: "blocked",
+        isSub: true,
+        name: k.name || k.template || k.program?.name || k.address,
+        space_name: ancestor?.space_name ?? null,
+        parent: k.parent,
+        program: k.program,
+        seq: k.seq ?? 0,
+      };
+    });
+}
+
 // How much is going on at each desk, from any agent that reports it: Hermes through its plugin, Claude Code through a hook
-// (see README). Interns: running sub-agents (agent.threads) plus the live child terminals the agent started with `hc run`
-// (each in its own species and mood). Runners and the server rack: shell work (agent.jobs: commands in flight plus background
-// processes). A job turns amber past a minute: agent.jobs_long says how many, or agent.jobs_started lists start times (ms)
-// for reporters that only run when a job starts or ends.
-export function activityAll(all) {
+// (see README). Interns: live descendant child terminals the agent started with `hc run` (recursively, stopping at any
+// kept child already in `placed` that has its own desk) plus label-based running sub-agents (agent.threads). Runners and
+// the server rack: shell work (agent.jobs: commands in flight plus background processes). A job turns amber past a minute:
+// agent.jobs_long says how many, or agent.jobs_started lists start times (ms) for reporters that only run when a job starts or ends.
+export function activityAll(all, placed = null) {
+  const byParent = new Map();
+  for (const c of all) {
+    if (c.state !== "live" || !c.parent) continue;
+    let kids = byParent.get(c.parent);
+    if (!kids) { kids = []; byParent.set(c.parent, kids); }
+    kids.push(c);
+  }
+  const collectKids = (addr, depth, seen) => {
+    const out = [];
+    for (const c of byParent.get(addr) ?? []) {
+      if (!c.address || seen.has(c.address)) continue;
+      if (placed?.has(c.address)) continue;
+      seen.add(c.address);
+      out.push({
+        address: c.address,
+        name: c.name || c.template || c.program?.name || c.address,
+        status: String(kidStatus(c) ?? "idle"),
+        species: speciesOf(progOf(c)),
+        depth,
+      });
+      out.push(...collectKids(c.address, depth + 1, seen));
+    }
+    return out;
+  };
+  const now = Date.now();
   return new Map(all.map((k) => {
     const labels = k.labels ?? {};
     const n = (v) => { const x = Number.parseInt(v, 10); return Number.isFinite(x) && x > 0 ? x : 0; };
-    const kids = all.filter((c) => c.parent === k.address && c.state === "live");
+    const kids = collectKids(k.address, 1, new Set([k.address]));
     const interns = [
+      ...kids,
       ...Array.from({ length: Math.min(n(labels["agent.threads"]), 50) }, () => ({ status: "working", species: speciesOf(progOf(k)) })),
-      ...kids.map((c) => ({ status: String(c.status?.state ?? c.status ?? "idle"), species: speciesOf(progOf(c)) })),
     ];
     const jobs = Math.min(n(labels["agent.jobs"]), 99);
-    const now = Date.now();
     const aged = String(labels["agent.jobs_started"] ?? "").split(",").filter((t) => { const ms = Number(t); return ms > 0 && now - ms > 60000; }).length;
     return [k.address, { interns, jobs, long: Math.min(jobs, Math.max(n(labels["agent.jobs_long"]), aged)) }];
   }));

@@ -10,10 +10,10 @@ import { scene, sceneLayout, yHorizon } from "./scene.js";
 import { Editor } from "./editor.js";
 import { checkPixelHqUpdate, executePixelHqUpdate, getPixelHqChangelog, readInstalledRelease, restorePixelHqUpdate } from "./updater.js";
 import { snapshot, clashes, hire, agentTaskArgv } from "./crew.js";
-import { openFigures, find, box, narrow, toggleSidebar, leadPanes, title, RANK, kidStatus, sortOf, SECTION, SECTION_STATUS, activityAll, dayKey, freshDay, duration, modelOf, vitalsTip, vitalsBars, progOf, CODEX_VITALS_PY, agyTranscriptVitals } from "./helpers.js";
+import { openFigures, find, box, narrow, toggleSidebar, leadPanes, title, RANK, kidStatus, sortOf, SECTION, SECTION_STATUS, activityAll, blockedSubAgents, dayKey, freshDay, duration, modelOf, vitalsTip, vitalsBars, progOf, CODEX_VITALS_PY, agyTranscriptVitals } from "./helpers.js";
 import { setupOpenCode, setupOpenCodeHp, setupHermes, announceHermes, setupClaude, setupAntigravity, setupCodex } from "./integrations.js";
 import { openHire, doHire } from "./hire.js";
-import { sortMenu, needsYou, workloadView, todayView, changelog } from "./dialogs.js";
+import { sortMenu, needsYou, workloadView, workloadHeight, todayView, changelog } from "./dialogs.js";
 
 // The figure editor, as a dialog; `space` opens it on that space's pick.
 export default class Agents extends View {
@@ -100,7 +100,7 @@ export default class Agents extends View {
     this.scanCodex(cx);
     cx.timer.every(8000, (cx) => this.scanCodex(cx));
     // `company-agents.hire` (a key binding, or herdr-app do) opens the hire form.
-    cx.spawn(async (cx) => { for (;;) { const c = await nextCommand(); if (c === "hire") this.openHire(cx); if (c === "update") this.runUpdate(cx); if (c === "checkUpdate") this.checkForUpdate(cx); if (c === "changelog") this.openChangelog(); if (c === "needsYou") this.openNeedsYou(); } });
+    cx.spawn(async (cx) => { for (;;) { const c = await nextCommand(); if (c === "hire") this.openHire(cx); if (c === "update") this.runUpdate(cx); if (c === "checkUpdate") this.checkForUpdate(cx); if (c === "changelog") this.openChangelog(); if (c === "needsYou") this.openNeedsYou(); if (c === "workload") this.openWorkload(); } });
     // OpenCode 1.x does not report a status by itself, so without help it never gets a desk. Once, if OpenCode is installed, drop its
     // status plugin (this mod's opencode-status.js) into OpenCode's plugins folder. Only ever replaces Pixel HQ's own older copy;
     // deleting the file removes it for good.
@@ -174,7 +174,7 @@ export default class Agents extends View {
 
   // Stamps agents whose state changed. Done and idle count as one: looking at a
   // finished agent turns done into idle, and looking isn't the agent doing anything.
-  track(list, now, cx) {
+  track(list, now, cx, subs = []) {
     let dirty = false;
     for (const a of list) {
       const s = a.status === "done" ? "idle" : a.status;
@@ -185,10 +185,16 @@ export default class Agents extends View {
       this.changed[a.address] = { s, at: now };
       dirty = true;
     }
+    for (const k of subs) {
+      const s = kidStatus(k) ?? "idle";
+      if (this.changed[k.address]?.s === s) continue;
+      this.changed[k.address] = { s, at: now };
+      dirty = true;
+    }
     if (!dirty) return;
     if (this.hasPending()) this.flushPending(cx);
     // Gone and old: the list alone is empty right after a start.
-    const listed = new Set(list.map((a) => a.address));
+    const listed = new Set([...list.map((a) => a.address), ...subs.map((k) => k.address)]);
     for (const [k, c] of Object.entries(this.changed)) if (!listed.has(k) && now - c.at > 30 * 86400000) delete this.changed[k];
     try { localStorage.setItem("changed", JSON.stringify(this.changed)); } catch { /* storage blocked: the shared stamps still carry for this session */ }
     // The floor copy and the needs-you popup are separate copies with separate storage: share the stamps so the popup sorts truthfully.
@@ -319,13 +325,14 @@ export default class Agents extends View {
   }
 
   // Live sub-agents of `addr`, depth first, each with the tree lines in front of it.
-  tree(all, addr, lead = []) {
-    const kids = all.filter((k) => k.parent === addr && k.state === "live");
+  tree(all, addr, lead = [], seen = new Set([addr])) {
+    const kids = all.filter((k) => k.parent === addr && k.state === "live" && !seen.has(k.address));
     return kids.flatMap((k, i) => {
       const last = i === kids.length - 1;
+      seen.add(k.address);
       return [
         { t: k, lines: [...lead, last ? "└" : "├"] },
-        ...this.tree(all, k.address, [...lead, last ? "" : "│"]),
+        ...this.tree(all, k.address, [...lead, last ? "" : "│"], seen),
       ];
     });
   }
@@ -601,9 +608,7 @@ export default class Agents extends View {
   }
 
   openWorkload() {
-    const act = activityAll(terminals());
-    const n = agents().filter((a) => { const x = act.get(a.address); return x && (x.interns.length || x.jobs); }).length;
-    openOverlay({ mod: "company-agents", kind: "popup", frame: "none", width: 340, height: Math.min(440, Math.max(150, 52 + n * 56)), props: { workload: true } });
+    openOverlay({ mod: "company-agents", kind: "popup", frame: "none", width: 340, height: workloadHeight(), props: { workload: true } });
   }
 
   // The rack's list: every desk with sub-agents or shell jobs running, busiest first; a click shows that agent.
@@ -617,7 +622,8 @@ export default class Agents extends View {
   }
 
   openNeedsYou() {
-    const n = agents().filter((a) => a.status === "blocked").length;
+    const list = agents();
+    const n = list.filter((a) => a.status === "blocked").length + blockedSubAgents(terminals(), list).length;
     openOverlay({ mod: "company-agents", kind: "popup", frame: "none", width: 340, height: Math.min(440, Math.max(150, 52 + n * 56)), props: { needsYou: true } });
   }
 
@@ -723,7 +729,10 @@ export default class Agents extends View {
     const sort = sortOf();
     let list = agents();
     const everyone = list;
-    const blockedAll = list.filter((a) => a.status === "blocked");
+    const all = terminals();
+    const placed = new Set(everyone.map((a) => a.address));
+    const blockedAll = [...list.filter((a) => a.status === "blocked"), ...blockedSubAgents(all, everyone)];
+    const liveSubs = all.filter((k) => k.state === "live" && Boolean(k.parent) && !placed.has(k.address));
     let settleDirty = false;
     for (const a of list) if ((a.status === "working" || a.status === "blocked") && this.settled.delete(a.address)) settleDirty = true;
     const live = new Set(list.map((a) => a.address));
@@ -734,17 +743,15 @@ export default class Agents extends View {
     for (const a of list) if (this.settled.has(a.address)) settledBySpace.set(a.space, (settledBySpace.get(a.space) ?? 0) + 1);
     list = list.filter((a) => !this.settled.has(a.address));
     this.listed = new Map(list.map((a) => [a.address, a.status]));
-    const all = terminals();
     this.migratePins(all);
     const shown = focused()?.agent;
     const now = Date.now();
-    this.track(list, now, cx);
+    this.track(list, now, cx, liveSubs);
     this.watch(list, now);
     this.hold(list);
-    // A kept sub-agent (one with a pane) is in agents() too: where a tree shows
-    // it, it gets no row of its own, unless it's pinned.
-    const nested = new Set(collapsed ? [] : list.flatMap((a) => this.tree(all, a.address).map((s) => s.t.address)));
-    list = list.filter((a) => a.pinned || !nested.has(a.address));
+    const activityOf = activityAll(all, placed);
+    // Kept sub-agents keep their own desk in the office view; parking one (`Send back`)
+    // drops it from `agents()` so it returns to its parent's desk as an intern.
     // Each floor is its own office: only the agents of the shown space sit here,
     // unless the user toggles All Spaces in the header or the layout passes { "allSpaces": true }.
     const allSpacesPref = shared("pixel-hq.allSpaces");
@@ -756,7 +763,7 @@ export default class Agents extends View {
     const tabCounts = new Map();
     for (const a of list) tabCounts.set(a.tab, (tabCounts.get(a.tab) ?? 0) + 1);
     const byPriority = sort.id === "priority";
-    const urgency = new Map(list.map((a) => [a.address, Math.max(this.rank(a), ...this.tree(all, a.address).map((s) => RANK[kidStatus(s.t, this.listed)] ?? 0))]));
+    const urgency = new Map(list.map((a) => [a.address, Math.max(this.rank(a), ...(activityOf.get(a.address)?.interns ?? []).filter((it) => Boolean(it.address)).map((it) => RANK[it.status] ?? 0))]));
     const rankOf = (a) => urgency.get(a.address);
     if (byPriority) list = [...list].sort((x, y) => rankOf(y) - rankOf(x) || this.since(y) - this.since(x) || y.seq - x.seq);
     const pinned = list.filter((a) => a.pinned);
@@ -835,7 +842,6 @@ export default class Agents extends View {
         effort: (isClaude ? labels["claude.effort"] || labels["agent.effort"] : labels["agent.effort"]) || null,
       }]];
     }));
-    const activityOf = activityAll(all);
     for (const [addr, c] of this.ctxRead) {
       const prev = contextOf.get(addr);
       contextOf.set(addr, {
@@ -1159,12 +1165,47 @@ export default class Agents extends View {
         })
         // Interns in front of the desk, one tiny pet per running sub-agent (three at most, then "+N").
         .when(act.interns.length > 0, (el) => {
-          const ih = Math.max(12, Math.round(PET * 0.38)), iw = duckWidth(ih), step = Math.round(iw * 0.62);
-          const top = PET * 0.84 + kk(22) - ih, shown = act.interns.slice(0, 3), extra = act.interns.length - shown.length;
+          const ih = Math.max(12, Math.round(PET * 0.38)), iw = duckWidth(ih);
+          // duckMood reserves the left (2 * DUCK_CENTER - 1) share for props; align bodies from the desk's
+          // left edge and place hitboxes only over each body so adjacent sprites never overlap or wrap "+N".
+          const roomW = Math.round((2 * DUCK_CENTER - 1) * iw), bodyW = iw - roomW, step = bodyW, baseX = kk(2) - roomW;
+          const top = PET * 0.84 + kk(22) - ih, badgeH = Math.min(ih, Math.max(12, kk(13))), shown = act.interns.slice(0, 3), extra = act.interns.length - shown.length;
           return el
-            .children(shown.map((it, j) => div().absolute().left(kk(2) + j * step).top(top).child(duckMood(mood(it.status, 0), ih, { species: it.species }))))
-            .when(extra > 0, (e2) => e2.child(div().absolute().left(kk(2) + shown.length * step + Math.round(iw * 0.45)).top(top + Math.round(ih * 0.3)).px(3).rounded(3)
-              .bg("#0f111acc").text_size(Math.max(8, kk(9))).text_color("#cdd6f4").child(`+${extra}`)));
+            .children(shown.map((it, j) => div().absolute().left(baseX + j * step).top(top).child(duckMood(mood(it.status, 0), ih, { species: it.species }))))
+            .children(shown.flatMap((it, j) => it.address ? [div()
+              .id(`intern-${a.address}-${it.address}`)
+              .absolute()
+              .left(baseX + j * step + roomW)
+              .top(top)
+              .w(bodyW)
+              .h(ih)
+              .border_b(1)
+              .border_color("#00000000")
+              .hover((s) => s.border_color("#89b4fa"))
+              .cursor_pointer()
+              .tooltip(`${it.name} · ${it.status} · click to peek`)
+              .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
+              .on_click((_e, cx) => { cx.stop_propagation(); this.peek(it.address); })] : []))
+            .when(extra > 0, (e2) => e2.child(div()
+              .id(`intern-more-${a.address}`)
+              .absolute()
+              .left(baseX + shown.length * step + roomW + 2)
+              .top(top + Math.round((ih - badgeH) / 2))
+              .h(badgeH)
+              .px(3)
+              .flex()
+              .items_center()
+              .rounded(3)
+              .whitespace_nowrap()
+              .bg("#0f111acc")
+              .hover((s) => s.bg("#313244"))
+              .cursor_pointer()
+              .tooltip(`${act.interns.length} sub-agents · click to view all`)
+              .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
+              .on_click((_e, cx) => { cx.stop_propagation(); this.openWorkload(); })
+              .text_size(Math.max(8, kk(9)))
+              .text_color("#cdd6f4")
+              .child(`+${extra}`)));
         })
         // Papers pile up on the desk as the agent's context fills: one sheet per 10%, the top ones turn pink past 80%.
         .when(Boolean(ctxPct != null && ctxPct >= 5), (el) => {
@@ -1245,7 +1286,7 @@ export default class Agents extends View {
       board: {
         events: this.events ?? [],
         workMs: todayNow.workMs,
-        blocked: blockedAll.map((a) => String(a.space_name || a.program?.name || "").toUpperCase()),
+        blocked: blockedAll.map((a) => String(a.isSub ? (a.name || a.space_name || a.program?.name || "") : (a.space_name || a.program?.name || "")).toUpperCase()),
         // Fuel: the lowest usage window left across agents that report one (Claude Code's 5-hour window, Antigravity, Codex).
         fuel: all.flatMap((k) => {
           const q = contextOf.get(k.address)?.quota;

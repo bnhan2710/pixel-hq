@@ -1,6 +1,6 @@
 import { View, div, svg } from "gpui-kit";
 import { h_flex } from "gpui-base";
-import { spaces, panes, focused, agents, theme, run, window, keys, setBadge, openOverlay, shared, setShared, appHome, exec, checking, settings, readTextFile, writeTextFile, layout } from "herdr";
+import { spaces, panes, focused, agents, terminals, theme, run, window, keys, setBadge, openOverlay, shared, setShared, appHome, exec, checking, settings, readTextFile, writeTextFile, layout } from "herdr";
 
 // company-agents commands only reach a shown copy, and it lives in the sidebar, which can be hidden.
 const agentsShown = (node) => !node?.hidden && (node?.content?.mod === "company-agents" || (node?.children ?? []).some(agentsShown));
@@ -298,8 +298,15 @@ export default class WorkspaceStatus extends View {
     const leadPane = panes().find(p => p.tab === activeTab?.id && p.terminal) ?? focused();
     const currentBranch = space?.branch || leadPane?.branch;
     const list = agents();
+    const placed = new Set(list.map(a => a.address));
+    const blockedSubs = terminals().filter((k) => {
+      if (k.state !== "live" || !k.parent || placed.has(k.address)) return false;
+      const s = k.status?.state ?? k.status;
+      return s === "blocked" || s === "error";
+    }).length;
     const n = (k) => list.filter(a => a.status === k).length;
-    const wants = n("blocked") > 0 ? String(n("blocked")) : null;
+    const blockedCount = n("blocked") + blockedSubs;
+    const wants = blockedCount > 0 ? String(blockedCount) : null;
     if (window()?.platform === "macos" && this.badge !== wants) {
       this.badge = wants;
       try { setBadge(wants); } catch { this.badge = undefined; }
@@ -345,10 +352,10 @@ export default class WorkspaceStatus extends View {
         .on_click(() => openOverlay({ mod: "company-agents", kind: "dialog", frame: "none", width: 680, height: 480, props: { changelog: true } }))
         .child("CHANGELOG"))
       .when(n("working") > 0, el => el.child(pill("#89b4fa", `${n("working")} typing`)))
-      .when(n("blocked") > 0, el => el.child(div().id("needs-you-pill").cursor_pointer().px(4).hover(s => s.bg(t.hover))
+      .when(blockedCount > 0, el => el.child(div().id("needs-you-pill").cursor_pointer().px(4).hover(s => s.bg(t.hover))
         .tooltip("Open the needs-you list")
-        .on_click(() => openOverlay({ mod: "company-agents", kind: "popup", frame: "none", width: 340, height: Math.min(440, Math.max(150, 52 + n("blocked") * 56)), props: { needsYou: true } }))
-        .child(pill(t.blocked ?? "#e8744f", `${n("blocked")} ${n("blocked") === 1 ? "needs" : "need"} you`))))
+        .on_click(() => openOverlay({ mod: "company-agents", kind: "popup", frame: "none", width: 340, height: Math.min(440, Math.max(150, 52 + blockedCount * 56)), props: { needsYou: true } }))
+        .child(pill(t.blocked ?? "#e8744f", `${blockedCount} ${blockedCount === 1 ? "needs" : "need"} you`))))
       .when(n("done") > 0, el => el.child(pill(t.done ?? "#8ec07c", `${n("done")} shipped`)))
       .when(list.length - n("working") - n("blocked") - n("done") > 0, el => el.child(pill(t.dim ?? "#9a8f86", `${list.length - n("working") - n("blocked") - n("done")} on break`)))
       .child(div().flex_1())

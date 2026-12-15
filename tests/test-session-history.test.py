@@ -205,6 +205,35 @@ class SessionHistoryTest(unittest.TestCase):
         self.assertEqual(Counter(walk(roots)), Counter(entries.keys()))
         self.assertEqual(roots[0]["id"], "parent")
 
+    def test_pi_and_opencode_scan_and_match_the_explicitly_resumed_tab(self):
+        path = self.home / ".pi/agent/sessions/project/pi session.jsonl"
+        self.save(path, {"type": "session", "id": PARENT, "cwd": str(self.project)})
+        self.save(self.home / ".omp/agent/sessions/project/omp.jsonl",
+                  {"type": "session", "id": PARENT, "cwd": str(self.project)})
+        self.save(self.home / ".local/share/opencode/storage/session/global/ses_ABC.json",
+                  {"id": "ses_ABC", "title": "OpenCode task", "directory": str(self.project)})
+        live = [
+            {"provider": "pi", "address": "t1", "argv": ["pi", "--session", str(path)]},
+            {"provider": "opencode", "address": "t2", "argv": ["opencode", "-s", "ses_ABC"]},
+        ]
+        with patch.dict("os.environ", {"XDG_DATA_HOME": "", "OPENCODE_DB": "",
+                                       "PI_CODING_AGENT_DIR": "", "PI_CODING_AGENT_SESSION_DIR": ""}):
+            rows = {row["id"]: row for row in self.history(live=live, focused="t2")}
+        self.assertEqual(rows[f"pi:{PARENT}"]["terminal"], "t1")
+        self.assertIsNone(rows[f"pi:omp:{PARENT}"]["terminal"])
+        self.assertTrue(rows["opencode:ses_ABC"]["active"])
+
+    def test_opencode_displayed_session_takes_precedence_over_launch_arguments(self):
+        rows = [{"id": f"opencode:{value}", "provider": "opencode", "_log": None}
+                for value in ("ses_Opened", "ses_Displayed")]
+        term = {"provider": "opencode", "address": "t2", "pid": 12, "argv": ["opencode", "-s", "ses_Opened"]}
+        def live(label):
+            return scanner.running_sessions([{**term, "sessionLabel": label}], rows, self.claude, None, self.home)
+        self.assertEqual(live("12:ses_Displayed"), {"opencode:ses_Displayed": "t2"})
+        self.assertEqual(live("12:none"), {})
+        with patch.object(scanner.os, "getpgid", side_effect=ProcessLookupError):
+            self.assertEqual(live("13:ses_Displayed"), {"opencode:ses_Opened": "t2"})
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -3,7 +3,7 @@ import { h_flex, v_flex, InputState, Input } from "gpui-base";
 import { agents, appHome, checking, exec, focused, hc, home, knownAgents, notify, panes, readTextFile, run, spaces, terminals, window, writeTextFile } from "herdr";
 
 const TITLE = "All sessions";
-const PROVIDERS = { all: "All", claude: "Claude", codex: "Codex", gemini: "Gemini" };
+const PROVIDERS = { all: "All", claude: "Claude", codex: "Codex", gemini: "Gemini", pi: "Pi", opencode: "OpenCode" };
 const ROW = 26;
 const MAX_ROWS = 6;
 const GEMINI_HOOK = "pixel-hq-session-start";
@@ -14,6 +14,9 @@ function providerOf(agent) {
   if (kinds.includes("claude-code") || kinds.includes("claude")) return "claude";
   if (kinds.includes("codex")) return "codex";
   if (kinds.includes("gemini-cli") || kinds.includes("gemini")) return "gemini";
+  if (kinds.includes("omp") || kinds.includes("oh-my-pi")) return "omp";
+  if (kinds.includes("pi") || kinds.includes("pi-coding-agent")) return "pi";
+  if (kinds.includes("opencode")) return "opencode";
   return null;
 }
 
@@ -60,6 +63,7 @@ async function liveDetails(candidate) {
       pid: terminal.foreground?.pid ?? terminal.pid,
       argv: terminal.foreground?.argv ?? terminal.argv,
       folder: terminal.foreground?.cwd ?? terminal.cwd,
+      sessionLabel: candidate.provider === "opencode" ? terminal.labels?.["opencode.session"] : undefined,
     };
   } catch {
     return null;
@@ -196,6 +200,10 @@ export class SessionHistory {
         const launcher = (await knownAgents()).find((agent) => agent.key === "codex")?.run;
         if (!launcher?.length) throw new Error("Herdr's Codex launcher is unavailable");
         argv = [...launcher, "resume", row.cliId];
+      } else if (row.provider === "pi") {
+        argv = [row.piCommand === "omp" ? "omp" : "pi", "--session", row.sessionPath];
+      } else if (row.provider === "opencode") {
+        argv = ["opencode", "--session", row.cliId];
       } else if (row.provider === "gemini") {
         const live = await findLiveGemini(row, request);
         if (sessionContext()?.scope !== request.scope) return;
@@ -252,7 +260,7 @@ export class SessionHistory {
       .tooltip(tip.join(" · "))
       .when(available && !opening, (el) => el.hover((s) => s.bg(t.hover)).cursor_pointer()
         .on_click((_event, cx) => this.open(row, cx)))
-      .child(div().w(40).flex_none().text_size(9)
+      .child(div().w(48).flex_none().text_size(9)
         .font_family("JetBrains Mono").text_color(t.accent).child(PROVIDERS[row.provider]))
       .child(div().flex_1().min_w(0).truncate().text_size(12)
         .text_color(available && !opening ? t.foreground : t.muted).child(label))
@@ -290,7 +298,7 @@ export class SessionHistory {
     return v_flex().id("saved-session-panel").mx(10).mt(6).border_1().border_color(t.border).flex_none()
       .child(div().h(24).px(6).flex().items_center().font_family("JetBrains Mono")
         .font_bold().text_size(10).text_color(t.accent).child(TITLE))
-      .child(h_flex().h(24).px(4).gap(3).flex_none().items_center().children(
+      .child(h_flex().flex_wrap().py(2).px(4).gap(3).flex_none().items_center().children(
         Object.entries(PROVIDERS).map(([id, label]) => this.providerButton(id, label, t))))
       .child(h_flex().h(27).px(6).items_center().flex_none()
         .child(div().w_full().h(23).px(6).border_1().border_color(t.border)

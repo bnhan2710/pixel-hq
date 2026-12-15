@@ -147,7 +147,7 @@ Herdr does not know how full an agent's context is, so each agent has its own wa
 
 ## Saved sessions on macOS
 
-With Python 3 installed, **All sessions** in the sidebar shows saved Claude Code, Codex, and Gemini CLI conversations for the current local project and its Git worktrees. Use the provider buttons or **Find a session** to narrow the list.
+With Python 3 installed, **All sessions** in the sidebar shows saved Claude Code, Codex, Gemini CLI, Pi (including Oh My Pi), and OpenCode conversations for the current local project and its Git worktrees. Use the provider buttons or **Find a session** to narrow the list.
 
 Linked Claude Desktop sessions appear under their parent. Use the arrow beside the parent to show or hide them. Click a session to focus its open Herdr tab or resume the saved conversation in its original working directory.
 

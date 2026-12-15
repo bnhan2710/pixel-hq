@@ -91,106 +91,159 @@ async function updateHarness(source, options = {}, state = new Map(), files = ne
   const mod = await import(`data:text/javascript;base64,${Buffer.from(source.replace(/^import .*?;$/m,
     `const { appHome, readTextFile, writeTextFile, shared, setShared, notify, fetch } = globalThis.${key};`)).toString("base64")}`);
   delete globalThis[key];
-  const cx = { timer: { after: (_ms, callback) => {
-    deadlines.push(callback);
+  const timers = [];
+  const cx = { timer: { after: (ms, callback) => {
+    if (ms >= 60000) deadlines.push(callback);
+    else {
+      timers.push(ms);
+      callback();
+    }
     return { cancel() {} };
   } } };
-  return { mod, cx, state, files, requests, notifications, writes, deadlines };
+  return { mod, cx, state, files, requests, notifications, writes, deadlines, timers };
 }
 updateHarness.nextId = 0;
 
 async function testNetworkRetry(source) {
   const delays = [];
   const realSetTimeout = globalThis.setTimeout;
-  globalThis.setTimeout = (callback, ms) => { delays.push(ms); callback(); };
-  const releaseRequest = "/releases?per_page=100&page=1";
-  const tagRequest = "/commits/refs/tags/v1.8.7";
-  const treeRequest = `/git/trees/${commitRef}?recursive=1`;
-  const fileRequest = `/${commitRef}/${mainFile}`;
-  const networkError = new Error("Connection reset");
-  const failures = new Map([[releaseRequest, 1], [tagRequest, 1], [treeRequest, 1], [fileRequest, 4]]);
-  const recovery = await updateHarness(source, { beforeFetch: (url) => {
-    const request = [...failures.keys()].find((suffix) => url.endsWith(suffix));
-    const remaining = failures.get(request);
-    if (!remaining) return;
-    failures.set(request, remaining - 1);
-    throw networkError;
-  } });
-  await recovery.mod.executePixelHqUpdate(recovery.cx);
-  assert.equal(recovery.state.get("pixel-hq.updated")?.version, latestNotes.version);
-  assert.deepEqual(recovery.writes, [`/app/${modFile}`, `/app/${mainFile}`]);
-  for (const request of [releaseRequest, tagRequest, treeRequest]) {
-    assert.equal(recovery.requests.filter((url) => url.endsWith(request)).length, 2);
+  try {
+    globalThis.setTimeout = (callback, ms) => { delays.push(ms); callback(); };
+    const releaseRequest = "/releases?per_page=100&page=1";
+    const tagRequest = "/commits/refs/tags/v1.8.7";
+    const treeRequest = `/git/trees/${commitRef}?recursive=1`;
+    const fileRequest = `/${commitRef}/${mainFile}`;
+    const networkError = new Error("Connection reset");
+    const failures = new Map([[releaseRequest, 1], [tagRequest, 1], [treeRequest, 1], [fileRequest, 4]]);
+    const recovery = await updateHarness(source, { beforeFetch: (url) => {
+      const request = [...failures.keys()].find((suffix) => url.endsWith(suffix));
+      const remaining = failures.get(request);
+      if (!remaining) return;
+      failures.set(request, remaining - 1);
+      throw networkError;
+    } });
+    await recovery.mod.executePixelHqUpdate(recovery.cx);
+    assert.equal(recovery.state.get("pixel-hq.updated")?.version, latestNotes.version);
+    assert.deepEqual(recovery.writes, [`/app/${modFile}`, `/app/${mainFile}`]);
+    for (const request of [releaseRequest, tagRequest, treeRequest]) {
+      assert.equal(recovery.requests.filter((url) => url.endsWith(request)).length, 2);
+    }
+    assert.equal(recovery.requests.filter((url) => url.endsWith(fileRequest)).length, 5);
+    assert.equal(recovery.requests.filter((url) => url.endsWith(`/${commitRef}/${modFile}`)).length, 1);
+    assert.deepEqual(delays, []);
+
+    const persistent = await updateHarness(source, { beforeFetch: (url) => {
+      if (url.endsWith(fileRequest)) throw networkError;
+    } });
+    await persistent.mod.executePixelHqUpdate(persistent.cx);
+    assert.equal(persistent.requests.filter((url) => url.endsWith(fileRequest)).length, 5);
+    assert.deepEqual(persistent.writes, []);
+    assert.equal(persistent.state.get("pixel-hq.updating"), null);
+    assert.equal(persistent.notifications.at(-1).body, networkError.message);
+    assert.deepEqual(persistent.timers, [250, 500, 1000, 2000]);
+    assert.deepEqual(delays, []);
+
+    const noCxFallback = await updateHarness(source, { beforeFetch: (url) => {
+      if (url.endsWith(fileRequest)) throw networkError;
+    } });
+    await noCxFallback.mod.executePixelHqUpdate();
+    assert.equal(noCxFallback.requests.filter((url) => url.endsWith(fileRequest)).length, 5);
+    assert.deepEqual(delays, [250, 500, 1000, 2000]);
+
+    globalThis.setTimeout = () => {
+      throw new Error("`setTimeout` is not available in the shell: use cx.timer.after...");
+    };
+    const shellFailures = new Map([[releaseRequest, 1], [fileRequest, 2]]);
+    const shellRecovery = await updateHarness(source, { beforeFetch: (url) => {
+      const request = [...shellFailures.keys()].find((suffix) => url.endsWith(suffix));
+      const remaining = shellFailures.get(request);
+      if (!remaining) return;
+      shellFailures.set(request, remaining - 1);
+      throw networkError;
+    } });
+    await shellRecovery.mod.executePixelHqUpdate(shellRecovery.cx);
+    assert.equal(shellRecovery.state.get("pixel-hq.updated")?.version, latestNotes.version);
+    assert.deepEqual(shellRecovery.timers, [250, 250, 500]);
+
+    let releaseFailures = 1;
+    const shellCheck = await updateHarness(source, { beforeFetch: (url) => {
+      if (url.includes("/releases?") && releaseFailures-- > 0) throw networkError;
+    } });
+    assert.equal((await shellCheck.mod.checkPixelHqUpdate(true, true, shellCheck.cx))?.version, latestNotes.version);
+    assert.deepEqual(shellCheck.timers, [250]);
+
+    let noCxReleaseFailures = 1;
+    const noCxCheck = await updateHarness(source, { beforeFetch: (url) => {
+      if (url.includes("/releases?") && noCxReleaseFailures-- > 0) throw networkError;
+    } });
+    assert.equal((await noCxCheck.mod.checkPixelHqUpdate(true, true))?.version, latestNotes.version);
+
+    let noCxFileFailures = 1;
+    const noCxUpdate = await updateHarness(source, { beforeFetch: (url) => {
+      if (url.endsWith(fileRequest) && noCxFileFailures-- > 0) throw networkError;
+    } });
+    await noCxUpdate.mod.executePixelHqUpdate();
+    assert.equal(noCxUpdate.state.get("pixel-hq.updated")?.version, latestNotes.version);
+
+    globalThis.setTimeout = (callback, ms) => { delays.push(ms); callback(); };
+
+    const missing = await updateHarness(source, { missingFile: true });
+    await missing.mod.executePixelHqUpdate(missing.cx);
+    assert.equal(missing.requests.filter((url) => url.endsWith(fileRequest)).length, 1);
+    assert.deepEqual(missing.writes, []);
+    assert.match(missing.notifications.at(-1).body, /HTTP 404/);
+
+    const bodyDrop = await updateHarness(source, {
+      jsonFailures: new Map([[releaseRequest, 1], [tagRequest, 1]]),
+      textFailures: new Map([[fileRequest, 1]]),
+    });
+    await bodyDrop.mod.executePixelHqUpdate(bodyDrop.cx);
+    assert.equal(bodyDrop.state.get("pixel-hq.updated")?.version, latestNotes.version);
+    assert.deepEqual(bodyDrop.writes, [`/app/${modFile}`, `/app/${mainFile}`]);
+    assert.equal(bodyDrop.requests.filter((url) => url.endsWith(releaseRequest)).length, 2);
+    assert.equal(bodyDrop.requests.filter((url) => url.endsWith(tagRequest)).length, 2);
+    assert.equal(bodyDrop.requests.filter((url) => url.endsWith(fileRequest)).length, 2);
+
+    let rejectDownload;
+    const download = new Promise((_, reject) => { rejectDownload = reject; });
+    const expired = await updateHarness(source, { beforeFetch: (url) => url.endsWith(fileRequest) ? download : undefined });
+    const updating = expired.mod.executePixelHqUpdate(expired.cx);
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.equal(expired.requests.filter((url) => url.endsWith(fileRequest)).length, 1);
+    expired.deadlines[0]();
+    await updating;
+    rejectDownload(networkError);
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.equal(expired.requests.filter((url) => url.endsWith(fileRequest)).length, 1);
+    assert.deepEqual(expired.writes, []);
+    assert.match(expired.notifications.at(-1).body, /timed out/);
+
+    const dismissed = await updateHarness(source, {}, new Map([["pixel-hq.dismissed-version", latestNotes.version]]));
+    assert.equal((await dismissed.mod.checkPixelHqUpdate(true))?.version, latestNotes.version);
+    assert.ok(!dismissed.notifications.some((notification) => notification.title?.includes("Pixel HQ update")));
+    assert.equal((await dismissed.mod.checkPixelHqUpdate(true, true))?.version, latestNotes.version);
+    assert.ok(dismissed.notifications.some((notification) => notification.title?.includes("Urgent Pixel HQ update")));
+    assert.equal(dismissed.state.get("pixel-hq.checking-update"), null);
+
+    const current = await updateHarness(source, {}, new Map([["pixel-hq.updated", { version: latestNotes.version, tag: "v1.8.7" }]]));
+    assert.equal(await current.mod.checkPixelHqUpdate(true, true), null);
+    assert.equal(current.notifications.at(-1).title, "Pixel HQ is up to date");
+    assert.match(current.notifications.at(-1).body, /v1\.8\.7/);
+    assert.equal(current.state.get("pixel-hq.checking-update"), null);
+
+    const failed = await updateHarness(source, { beforeFetch: (url) => { if (url.includes("/releases?")) throw networkError; } });
+    assert.equal(await failed.mod.checkPixelHqUpdate(true, true), null);
+    assert.equal(failed.notifications.at(-1).title, "Update check failed");
+    assert.equal(failed.notifications.at(-1).body, networkError.message);
+    assert.equal(failed.state.get("pixel-hq.checking-update"), null);
+
+    const busy = await updateHarness(source, {}, new Map([["pixel-hq.checking-update", Date.now()]]));
+    assert.equal(await busy.mod.checkPixelHqUpdate(true, true), null);
+    assert.equal(busy.requests.length, 0);
+    assert.deepEqual(busy.notifications, []);
+  } finally {
+    globalThis.setTimeout = realSetTimeout;
   }
-  assert.equal(recovery.requests.filter((url) => url.endsWith(fileRequest)).length, 5);
-  assert.equal(recovery.requests.filter((url) => url.endsWith(`/${commitRef}/${modFile}`)).length, 1);
-
-  delays.length = 0;
-  const persistent = await updateHarness(source, { beforeFetch: (url) => {
-    if (url.endsWith(fileRequest)) throw networkError;
-  } });
-  await persistent.mod.executePixelHqUpdate(persistent.cx);
-  assert.equal(persistent.requests.filter((url) => url.endsWith(fileRequest)).length, 5);
-  assert.deepEqual(persistent.writes, []);
-  assert.equal(persistent.state.get("pixel-hq.updating"), null);
-  assert.equal(persistent.notifications.at(-1).body, networkError.message);
-  assert.deepEqual(delays, [250, 500, 1000, 2000]);
-
-  const missing = await updateHarness(source, { missingFile: true });
-  await missing.mod.executePixelHqUpdate(missing.cx);
-  assert.equal(missing.requests.filter((url) => url.endsWith(fileRequest)).length, 1);
-  assert.deepEqual(missing.writes, []);
-  assert.match(missing.notifications.at(-1).body, /HTTP 404/);
-
-  const bodyDrop = await updateHarness(source, {
-    jsonFailures: new Map([[releaseRequest, 1], [tagRequest, 1]]),
-    textFailures: new Map([[fileRequest, 1]]),
-  });
-  await bodyDrop.mod.executePixelHqUpdate(bodyDrop.cx);
-  assert.equal(bodyDrop.state.get("pixel-hq.updated")?.version, latestNotes.version);
-  assert.deepEqual(bodyDrop.writes, [`/app/${modFile}`, `/app/${mainFile}`]);
-  assert.equal(bodyDrop.requests.filter((url) => url.endsWith(releaseRequest)).length, 2);
-  assert.equal(bodyDrop.requests.filter((url) => url.endsWith(tagRequest)).length, 2);
-  assert.equal(bodyDrop.requests.filter((url) => url.endsWith(fileRequest)).length, 2);
-
-  let rejectDownload;
-  const download = new Promise((_, reject) => { rejectDownload = reject; });
-  const expired = await updateHarness(source, { beforeFetch: (url) => url.endsWith(fileRequest) ? download : undefined });
-  const updating = expired.mod.executePixelHqUpdate(expired.cx);
-  await new Promise((resolve) => setImmediate(resolve));
-  assert.equal(expired.requests.filter((url) => url.endsWith(fileRequest)).length, 1);
-  expired.deadlines[0]();
-  await updating;
-  rejectDownload(networkError);
-  await new Promise((resolve) => setImmediate(resolve));
-  assert.equal(expired.requests.filter((url) => url.endsWith(fileRequest)).length, 1);
-  assert.deepEqual(expired.writes, []);
-  assert.match(expired.notifications.at(-1).body, /timed out/);
-
-  const dismissed = await updateHarness(source, {}, new Map([["pixel-hq.dismissed-version", latestNotes.version]]));
-  assert.equal((await dismissed.mod.checkPixelHqUpdate(true))?.version, latestNotes.version);
-  assert.ok(!dismissed.notifications.some((notification) => notification.title?.includes("Pixel HQ update")));
-  assert.equal((await dismissed.mod.checkPixelHqUpdate(true, true))?.version, latestNotes.version);
-  assert.ok(dismissed.notifications.some((notification) => notification.title?.includes("Urgent Pixel HQ update")));
-  assert.equal(dismissed.state.get("pixel-hq.checking-update"), null);
-
-  const current = await updateHarness(source, {}, new Map([["pixel-hq.updated", { version: latestNotes.version, tag: "v1.8.7" }]]));
-  assert.equal(await current.mod.checkPixelHqUpdate(true, true), null);
-  assert.equal(current.notifications.at(-1).title, "Pixel HQ is up to date");
-  assert.match(current.notifications.at(-1).body, /v1\.8\.7/);
-  assert.equal(current.state.get("pixel-hq.checking-update"), null);
-
-  const failed = await updateHarness(source, { beforeFetch: (url) => { if (url.includes("/releases?")) throw networkError; } });
-  assert.equal(await failed.mod.checkPixelHqUpdate(true, true), null);
-  assert.equal(failed.notifications.at(-1).title, "Update check failed");
-  assert.equal(failed.notifications.at(-1).body, networkError.message);
-  assert.equal(failed.state.get("pixel-hq.checking-update"), null);
-
-  const busy = await updateHarness(source, {}, new Map([["pixel-hq.checking-update", Date.now()]]));
-  assert.equal(await busy.mod.checkPixelHqUpdate(true, true), null);
-  assert.equal(busy.requests.length, 0);
-  assert.deepEqual(busy.notifications, []);
-  globalThis.setTimeout = realSetTimeout;
 }
 
 async function testUpdateBehavior(source) {
@@ -441,9 +494,9 @@ async function runTests() {
   // 5. Verify company-agents integration and direct update execution
   assert.ok(agentsSrc.includes('if (c === "update") this.runUpdate(cx)'), "company-agents must listen to nextCommand for update");
   assert.ok(agentsSrc.includes("executePixelHqUpdate"), "company-agents must import and execute update directly");
-  assert.ok(agentsSrc.includes("checkPixelHqUpdate(true)"), "company-agents must check for updates on startup");
+  assert.ok(agentsSrc.includes("checkPixelHqUpdate(true, false, cx)"), "company-agents must check for updates on startup");
   assert.ok(agentsSrc.includes('if (c === "checkUpdate") this.checkForUpdate(cx)'), "company-agents must listen to nextCommand for manual update checks");
-  assert.ok(agentsSrc.includes("checkPixelHqUpdate(true, true)"), "company-agents must run the manual update check on demand");
+  assert.ok(agentsSrc.includes("checkPixelHqUpdate(true, true, cx)"), "company-agents must run the manual update check on demand");
   assert.ok(!agentsSrc.includes('Pixel HQ ${this.update.version} is out'), "company-agents office floor must not render intrusive banner");
   console.log("PASS: company-agents executes update directly without modal");
 

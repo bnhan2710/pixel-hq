@@ -110,6 +110,8 @@ export default class CompanyMusic extends View {
     this.volumeError = null;
     this.volumeTarget = null;
     this.volumeBusy = false;
+    this.autoNextBusy = false;
+    this.statusBusy = false;
     this.busy = false;
     this.depStatus = null;
     cx.spawn(async (cx) => {
@@ -124,6 +126,7 @@ export default class CompanyMusic extends View {
     this.readingInstallProgress = false;
     this.history = shared("pixel-hq.music")?.history || [];
     const curMusic = shared("pixel-hq.music");
+    this.autoNext = typeof curMusic?.autoNext === "boolean" ? curMusic.autoNext : true;
     if (curMusic?.error && curMusic.status !== "error") {
       setShared("pixel-hq.music", { ...curMusic, error: null });
     }
@@ -136,7 +139,7 @@ export default class CompanyMusic extends View {
     this.urlInput.on("submit", (_e, cx) => {
       const selected = this.selectedSearchIdx >= 0 ? this.searchResults?.[this.selectedSearchIdx] : null;
       if (selected) {
-        this.play(selected.url, selected.title, cx);
+        this.play(selected.url, selected.title, cx, this.searchResults, this.selectedSearchIdx);
         return;
       }
       this.submitInput(cx);
@@ -192,17 +195,25 @@ export default class CompanyMusic extends View {
     return showInstallSuccess(this, message, cx);
   }
   async syncStatus(cx) {
-    if (this.volumeBusy) return;
-    const res = await runPlayer(["status"], 15000);
-    if (!res || this.volumeBusy) return;
-    if (Array.isArray(res.history)) {
-      this.history = res.history;
+    if (this.volumeBusy || this.statusBusy) return;
+    this.statusBusy = true;
+    try {
+      const res = await runPlayer(["status"], 25000);
+      if (!res || this.volumeBusy) return;
+      if (Array.isArray(res.history)) {
+        this.history = res.history;
+      }
+      if (typeof res.autoNext === "boolean") {
+        this.autoNext = res.autoNext;
+      }
+      if (res.status === "playing" || res.status === "error" || res.status === "idle") {
+        this.busy = false;
+      }
+      setShared("pixel-hq.music", res);
+      if (cx) cx.notify();
+    } finally {
+      this.statusBusy = false;
     }
-    if (res.status === "playing" || res.status === "error" || res.status === "idle") {
-      this.busy = false;
-    }
-    setShared("pixel-hq.music", res);
-    if (cx) cx.notify();
   }
 
   async checkDeps(cx, keepGuide = false) {
@@ -356,7 +367,7 @@ export default class CompanyMusic extends View {
     }
   }
 
-  async play(url, presetTitle, cx) {
+  async play(url, presetTitle, cx, queueItems = null, queueIdx = 0) {
     if (!url || !url.trim() || this.busy) return;
     const cleanUrl = url.trim();
     this.busy = true;
@@ -367,6 +378,7 @@ export default class CompanyMusic extends View {
     const safeTitle = presetTitle ? presetTitle.replace(/["\r\n\\|]/g, " ").trim() : null;
     const isExt = cleanUrl.includes("youtu") || cleanUrl.includes("soundcloud") || cleanUrl.includes("list=");
     const finalTitle = isExt ? null : safeTitle;
+    const hasQueue = Array.isArray(queueItems) && queueItems.length > 0;
 
     setShared("pixel-hq.music", {
       ...curMusic,
@@ -375,11 +387,24 @@ export default class CompanyMusic extends View {
       title: safeTitle || "Buffering stream...",
       url: cleanUrl,
       error: null,
+      autoNext: curMusic.autoNext ?? this.autoNext ?? true,
       history: this.history && this.history.length > 0 ? this.history : (curMusic.history || [])
     });
     cx.notify();
 
-    const args = finalTitle ? ["play", cleanUrl, finalTitle] : ["play", cleanUrl];
+    let args;
+    if (hasQueue) {
+      const compactQueue = queueItems.slice(0, 25).map((item) => ({
+        id: item.id,
+        title: item.title,
+        url: item.url,
+        duration: Number(item.duration) || 0,
+        source: item.source,
+      }));
+      args = ["play-queue", JSON.stringify(compactQueue), String(Math.max(0, queueIdx || 0))];
+    } else {
+      args = finalTitle ? ["play", cleanUrl, finalTitle] : ["play", cleanUrl];
+    }
 
     let res = null;
     try {
@@ -395,6 +420,7 @@ export default class CompanyMusic extends View {
           url: cleanUrl,
           error: res.error,
           source: "direct",
+          autoNext: res.autoNext ?? curMusic.autoNext ?? this.autoNext ?? true,
           history: this.history && this.history.length > 0 ? this.history : (curMusic.history || [])
         });
         if (res.error.includes("Neither ffplay nor mpv found")) {
@@ -569,6 +595,31 @@ export default class CompanyMusic extends View {
     }
   }
 
+  async toggleAutoNext(cx) {
+    if (this.autoNextBusy) return;
+    this.autoNextBusy = true;
+    const curMusic = shared("pixel-hq.music") || { playing: false, status: "idle", title: "", url: "" };
+    const nextEnabled = !(curMusic.autoNext ?? this.autoNext ?? this.depStatus?.autoNext ?? true);
+    this.autoNext = nextEnabled;
+    setShared("pixel-hq.music", { ...curMusic, autoNext: nextEnabled });
+    if (cx) cx.notify();
+    try {
+      const res = await runPlayer(["auto-next", nextEnabled ? "true" : "false"], 4000);
+      if (res) {
+        if (typeof res.autoNext === "boolean") this.autoNext = res.autoNext;
+        const latest = shared("pixel-hq.music") || {};
+        if (res.status === "ok") {
+          setShared("pixel-hq.music", { ...latest, autoNext: this.autoNext });
+        } else {
+          setShared("pixel-hq.music", { ...latest, ...res });
+        }
+      }
+    } finally {
+      this.autoNextBusy = false;
+      if (cx) cx.notify();
+    }
+  }
+
   renderSetupGuide(t) {
     return renderSetupGuide(this, t);
   }
@@ -584,6 +635,11 @@ export default class CompanyMusic extends View {
     const setup = shared(SETUP_KEY);
     const installMsg = setup?.logPath ? setup.msg : this.installMsg || setup?.msg;
     const music = shared("pixel-hq.music") ?? { playing: false, status: "idle", title: "", url: "" };
+    const autoNext = typeof music.autoNext === "boolean"
+      ? music.autoNext
+      : typeof this.depStatus?.autoNext === "boolean"
+      ? this.depStatus.autoNext
+      : Boolean(this.autoNext);
     const isPlaying = Boolean(music.playing);
     const isBuffering = music.status === "buffering" || this.busy;
     const isPaused = music.status === "paused";
@@ -983,44 +1039,67 @@ export default class CompanyMusic extends View {
                   )
               )
               .child(
-                div()
-                  .px(6)
-                  .py(1)
-                  .border_1()
-                  .border_color(
-                    isPlaying
-                      ? "#a6e3a1"
-                      : isBuffering
-                      ? "#f9e2af"
-                      : isPaused
-                      ? "#cba6f7"
-                      : "#313244"
-                  )
-                  .text_size(8.5)
-                  .font_family(MONO)
-                  .font_bold()
-                  .bg(
-                    isPlaying
-                      ? "#a6e3a122"
-                      : isBuffering
-                      ? "#f9e2af22"
-                      : isPaused
-                      ? "#cba6f722"
-                      : "#181825"
-                  )
-                  .text_color(
-                    isPlaying
-                      ? "#a6e3a1"
-                      : isBuffering
-                      ? "#f9e2af"
-                      : isPaused
-                      ? "#cba6f7"
-                      : "#6c7086"
+                h_flex()
+                  .gap(6)
+                  .items_center()
+                  .child(
+                    div()
+                      .id("btn-auto-next")
+                      .cursor_pointer()
+                      .px(6)
+                      .py(1)
+                      .border_1()
+                      .border_color(autoNext ? "#89b4fa" : "#313244")
+                      .bg(autoNext ? "#89b4fa22" : "#181825")
+                      .text_size(8.5)
+                      .font_family(MONO)
+                      .font_bold()
+                      .text_color(autoNext ? "#89b4fa" : "#6c7086")
+                      .hover((s) => s.border_color("#89b4fa").text_color("#cdd6f4"))
+                      .tooltip(autoNext ? "Auto Next: ON · Automatically play next track when current ends" : "Auto Next: OFF · Stop when current track ends")
+                      .on_click((_e, cx) => this.toggleAutoNext(cx))
+                      .child(autoNext ? "AUTO NEXT: ON" : "AUTO NEXT: OFF")
                   )
                   .child(
-                    h_flex().gap(4).items_center()
-                      .child(svg(`mods/company-music/${isPlaying ? "dot" : isBuffering ? "hourglass" : isPaused ? "pause" : "stop"}.svg`).size(10))
-                      .child(isPlaying ? "PLAYING [STEREO]" : isBuffering ? "BUFFERING..." : isPaused ? "PAUSED" : "STANDBY")
+                    div()
+                      .px(6)
+                      .py(1)
+                      .border_1()
+                      .border_color(
+                        isPlaying
+                          ? "#a6e3a1"
+                          : isBuffering
+                          ? "#f9e2af"
+                          : isPaused
+                          ? "#cba6f7"
+                          : "#313244"
+                      )
+                      .text_size(8.5)
+                      .font_family(MONO)
+                      .font_bold()
+                      .bg(
+                        isPlaying
+                          ? "#a6e3a122"
+                          : isBuffering
+                          ? "#f9e2af22"
+                          : isPaused
+                          ? "#cba6f722"
+                          : "#181825"
+                      )
+                      .text_color(
+                        isPlaying
+                          ? "#a6e3a1"
+                          : isBuffering
+                          ? "#f9e2af"
+                          : isPaused
+                          ? "#cba6f7"
+                          : "#6c7086"
+                      )
+                      .child(
+                        h_flex().gap(4).items_center()
+                          .child(svg(`mods/company-music/${isPlaying ? "dot" : isBuffering ? "hourglass" : isPaused ? "pause" : "stop"}.svg`).size(10))
+                          .child(isPlaying ? "PLAYING [STEREO]" : isBuffering ? "BUFFERING..." : isPaused ? "PAUSED" : "STANDBY")
+                      )
                   )
               )
           )

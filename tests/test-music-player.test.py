@@ -1203,6 +1203,227 @@ def test_windows_spawn_survives_job_breakaway_denial():
         assert "creationflags" not in player.get_subprocess_kwargs()
     print("PASS: Windows spawn falls back when the job refuses breakaway")
 
+def test_23_auto_next_toggle_and_persistence():
+    print("=== Test 23: Auto Next Toggle & Persistence ===")
+    with tempfile.TemporaryDirectory() as td:
+        orig_cache = player.CACHE_DIR
+        player.set_cache_dir(td)
+        try:
+            assert player.read_auto_next() is True
+            res_off = player.cmd_auto_next("false")
+            assert res_off["status"] == "ok" and res_off["autoNext"] is False
+            assert player.read_auto_next() is False
+            if sys.platform != "win32":
+                assert (os.stat(player.AUTO_NEXT_FILE).st_mode & 0o777) == 0o600
+
+            player.write_state({"pid": 123, "status": "playing", "playing": True, "url": "https://example.com/a"})
+            res_on = player.cmd_auto_next("true")
+            assert res_on["autoNext"] is True
+            assert player.read_state()["autoNext"] is True
+
+            res_toggled = player.cmd_auto_next(None)
+            assert res_toggled["autoNext"] is False
+            assert player.read_auto_next() is False
+
+            res_bad = player.cmd_auto_next("maybe")
+            assert res_bad["status"] == "error"
+            assert player.read_auto_next() is False
+        finally:
+            player.set_cache_dir(orig_cache)
+    print("PASS: Test 23 - Auto Next toggle and persistence verified")
+
+def test_24_search_queue_and_auto_next():
+    print("=== Test 24: Search Results Queue & Auto Next ===")
+    with tempfile.TemporaryDirectory() as td:
+        orig_cache = player.CACHE_DIR
+        player.set_cache_dir(td)
+        mock_player = os.path.join(td, "mock_player.sh")
+        with open(mock_player, "w") as f:
+            f.write("#!/bin/sh\nsleep 10\n")
+        os.chmod(mock_player, 0o755)
+
+        search_items = [
+            {"id": "yt1", "title": "Song One", "url": "https://www.youtube.com/watch?v=yt1aaaaaaaa", "duration": 180, "source": "youtube"},
+            {"id": "sc1", "title": "Song Two", "url": "https://soundcloud.com/artist/two", "duration": 200, "source": "soundcloud"},
+        ]
+        related_calls = []
+
+        def fake_related(source, url, track_id=None, exclude_ids=None, exclude_urls=None, limit=10):
+            related_calls.append((source, url, set(exclude_ids or ()), set(exclude_urls or ())))
+            return [
+                {"id": "sc2", "title": "Related Three", "url": "https://soundcloud.com/artist/three", "duration": 210, "source": "soundcloud", "stream_url": None, "resolved_at": 0}
+            ]
+
+        with (
+            patch.object(player, "find_player_bin", return_value=mock_player),
+            patch.object(player, "extract_stream_info", side_effect=lambda u: ("Resolved", f"https://stream/{u.split('/')[-1]}", 200, None)),
+            patch.object(player, "launch_prefetch_worker"),
+            patch.object(player, "fetch_related_tracks", side_effect=fake_related),
+        ):
+            try:
+                r0 = player.cmd_play_queue(json.dumps(search_items), "0")
+                assert r0["status"] == "playing"
+                assert "[1/2]" in r0["title"]
+                assert r0["source"] == "youtube"
+                assert r0["autoNext"] is True
+                assert player.read_history()[0]["url"] == search_items[0]["url"]
+
+                # Simulate track 1 finishing naturally -> advances to track 2 (SoundCloud)
+                player.stop_process(r0)
+                st = player.read_state()
+                st["startTime"] = int(time.time()) - 185
+                st["duration"] = 180
+                player.write_state(st)
+
+                r1 = player.cmd_status()
+                assert r1["status"] == "playing"
+                assert "[2/2]" in r1["title"]
+                assert r1["source"] == "soundcloud"
+
+                # Simulate track 2 finishing naturally -> extends with related tracks
+                player.stop_process(r1)
+                st2 = player.read_state()
+                st2["startTime"] = int(time.time()) - 205
+                st2["duration"] = 200
+                player.write_state(st2)
+
+                r2 = player.cmd_status()
+                assert r2["status"] == "playing"
+                assert "[3/3]" in r2["title"]
+                assert r2["url"] == "https://soundcloud.com/artist/three"
+                assert len(related_calls) == 1
+                assert "yt1" in related_calls[0][2] and "sc1" in related_calls[0][2]
+
+                # Turn Auto Next OFF -> track 3 completing stops cleanly
+                player.cmd_auto_next("false")
+                player.stop_process(r2)
+                st3 = player.read_state()
+                st3["startTime"] = int(time.time()) - 215
+                st3["duration"] = 210
+                player.write_state(st3)
+
+                r_idle = player.cmd_status()
+                assert r_idle["status"] == "idle"
+                assert r_idle["autoNext"] is False
+                assert player.read_queue() is None
+            finally:
+                player.cmd_stop()
+                player.set_cache_dir(orig_cache)
+    print("PASS: Test 24 - Search queue and Auto Next verified")
+
+def test_25_single_track_autoplay_related_and_dedup():
+    print("=== Test 25: Single Track Autoplay Related & Deduplication ===")
+    with tempfile.TemporaryDirectory() as td:
+        orig_cache = player.CACHE_DIR
+        player.set_cache_dir(td)
+        mock_player = os.path.join(td, "mock_player.sh")
+        with open(mock_player, "w") as f:
+            f.write("#!/bin/sh\nsleep 10\n")
+        os.chmod(mock_player, 0o755)
+
+        yt_next_payload = {
+            "playerOverlays": {
+                "playerOverlayRenderer": {
+                    "autoplay": {
+                        "playerOverlayAutoplayRenderer": {
+                            "videoId": "nextVid1111",
+                            "videoTitle": {"simpleText": "Next Recommended"},
+                        }
+                    }
+                }
+            },
+            "contents": {
+                "twoColumnWatchNextResults": {
+                    "secondaryResults": {
+                        "secondaryResults": {
+                            "results": [
+                                {
+                                    "lockupViewModel": {
+                                        "contentType": "LOCKUP_CONTENT_TYPE_VIDEO",
+                                        "contentId": "liveVid9999",
+                                        "metadata": {"lockupMetadataViewModel": {"title": {"content": "24/7 Live Radio"}}},
+                                        "contentImage": {"thumbnailViewModel": {"overlays": [{"thumbnailBottomOverlayViewModel": {"badges": [{"thumbnailBadgeViewModel": {"text": "LIVE", "badgeStyle": "THUMBNAIL_OVERLAY_BADGE_STYLE_LIVE"}}]}}]}},
+                                    }
+                                },
+                                {
+                                    "lockupViewModel": {
+                                        "contentType": "LOCKUP_CONTENT_TYPE_VIDEO",
+                                        "contentId": "seedVid0000",
+                                        "metadata": {"lockupMetadataViewModel": {"title": {"content": "Same Seed Video"}}},
+                                        "contentImage": {"thumbnailViewModel": {"overlays": [{"thumbnailBottomOverlayViewModel": {"badges": [{"thumbnailBadgeViewModel": {"text": "3:10", "badgeStyle": "THUMBNAIL_OVERLAY_BADGE_STYLE_DEFAULT"}}]}}]}},
+                                    }
+                                },
+                                {
+                                    "compactVideoRenderer": {
+                                        "videoId": "nextVid2222",
+                                        "title": {"simpleText": "Third Classic Track"},
+                                        "lengthText": {"simpleText": "4:05"},
+                                    }
+                                },
+                            ]
+                        }
+                    }
+                }
+            },
+        }
+
+        sc_resolve_payload = {"id": 999001, "title": "SC Seed"}
+        sc_related_payload = {
+            "collection": [
+                {"id": 999002, "title": "SC Related Track", "permalink_url": "https://soundcloud.com/a/related", "duration": 195000, "policy": "ALLOW", "user": {"username": "DJ"}}
+            ]
+        }
+
+        def fake_fetch(url, data=None, headers=None, timeout=8):
+            if "youtubei/v1/next" in url:
+                return json.dumps(yt_next_payload)
+            if "api-v2.soundcloud.com/resolve" in url:
+                return json.dumps(sc_resolve_payload)
+            if "api-v2.soundcloud.com/tracks/999001/related" in url:
+                return json.dumps(sc_related_payload)
+            raise AssertionError(f"Unexpected URL: {url}")
+
+        with (
+            patch.object(player, "find_player_bin", return_value=mock_player),
+            patch.object(player, "extract_stream_info", side_effect=lambda u: ("Track Title", f"https://stream/{u[-4:]}", 190, None)),
+            patch.object(player, "launch_prefetch_worker"),
+            patch.object(player, "fetch_http_text", side_effect=fake_fetch),
+            patch.object(player, "read_sc_client_id", return_value="test_sc_client_id_1234567890"),
+        ):
+            try:
+                yt_related = player.fetch_youtube_related("seedVid0000")
+                assert [x["id"] for x in yt_related] == ["nextVid1111", "nextVid2222"]
+                assert yt_related[1]["duration"] == 245
+
+                r0 = player.cmd_play("https://www.youtube.com/watch?v=seedVid0000")
+                assert r0["source"] == "youtube"
+                player.stop_process(r0)
+                st = player.read_state()
+                st["startTime"] = int(time.time()) - 200
+                st["duration"] = 190
+                player.write_state(st)
+
+                # Auto-next on single YouTube track plays related track 1 and allows PREV back to seed
+                r_auto = player.cmd_status()
+                assert r_auto["status"] == "playing"
+                assert "nextVid1111" in r_auto["url"]
+                assert player.read_queue()["current_index"] == 1
+
+                r_prev = player.cmd_prev()
+                assert "seedVid0000" in r_prev["url"]
+
+                # Manual NEXT on single SoundCloud track advances to related SC track
+                player.cmd_stop()
+                r_sc = player.cmd_play("https://soundcloud.com/a/seed")
+                assert r_sc["source"] == "soundcloud"
+                r_sc_next = player.cmd_next()
+                assert r_sc_next["url"] == "https://soundcloud.com/a/related"
+                assert r_sc_next["source"] == "soundcloud"
+            finally:
+                player.cmd_stop()
+                player.set_cache_dir(orig_cache)
+    print("PASS: Test 25 - Single track autoplay related and deduplication verified")
+
 def main():
     suite_td = tempfile.mkdtemp(prefix="pixel_hq_test_cache_")
     orig_env = os.environ.get("PIXEL_HQ_CACHE_DIR")
@@ -1232,6 +1453,9 @@ def main():
         test_20_search_validation_errors_and_lock_isolation()
         test_21_macos_prefetch_worker_ownership()
         test_22_linux_prefetch_worker_ownership()
+        test_23_auto_next_toggle_and_persistence()
+        test_24_search_queue_and_auto_next()
+        test_25_single_track_autoplay_related_and_dedup()
         test_playback_failure_messages()
         test_check_keeps_independent_dependency_results()
         test_checks_require_working_executables()

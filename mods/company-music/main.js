@@ -139,7 +139,7 @@ export default class CompanyMusic extends View {
     this.urlInput.on("submit", (_e, cx) => {
       const selected = this.selectedSearchIdx >= 0 ? this.searchResults?.[this.selectedSearchIdx] : null;
       if (selected) {
-        this.play(selected.url, selected.title, cx, this.searchResults, this.selectedSearchIdx);
+        this.play(selected.url, selected.title, cx);
         return;
       }
       this.submitInput(cx);
@@ -367,7 +367,7 @@ export default class CompanyMusic extends View {
     }
   }
 
-  async play(url, presetTitle, cx, queueItems = null, queueIdx = 0) {
+  async play(url, presetTitle, cx) {
     if (!url || !url.trim() || this.busy) return;
     const cleanUrl = url.trim();
     this.busy = true;
@@ -378,7 +378,6 @@ export default class CompanyMusic extends View {
     const safeTitle = presetTitle ? presetTitle.replace(/["\r\n\\|]/g, " ").trim() : null;
     const isExt = cleanUrl.includes("youtu") || cleanUrl.includes("soundcloud") || cleanUrl.includes("list=");
     const finalTitle = isExt ? null : safeTitle;
-    const hasQueue = Array.isArray(queueItems) && queueItems.length > 0;
 
     setShared("pixel-hq.music", {
       ...curMusic,
@@ -392,19 +391,7 @@ export default class CompanyMusic extends View {
     });
     cx.notify();
 
-    let args;
-    if (hasQueue) {
-      const compactQueue = queueItems.slice(0, 25).map((item) => ({
-        id: item.id,
-        title: item.title,
-        url: item.url,
-        duration: Number(item.duration) || 0,
-        source: item.source,
-      }));
-      args = ["play-queue", JSON.stringify(compactQueue), String(Math.max(0, queueIdx || 0))];
-    } else {
-      args = finalTitle ? ["play", cleanUrl, finalTitle] : ["play", cleanUrl];
-    }
+    const args = finalTitle ? ["play", cleanUrl, finalTitle] : ["play", cleanUrl];
 
     let res = null;
     try {

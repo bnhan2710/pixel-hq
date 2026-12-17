@@ -185,7 +185,7 @@ export function needsYtDlp(error) {
 
 export let detectedPythonBin = null;
 export const PLAYER_FILE = "mods/company-music/player.py";
-export const PLAYER_BLOB = "f3c7ffacb678dbd30fdafb8a238e758bbce79e06";
+export const PLAYER_BLOB = "334f5aa73e0f227019663296b27cf251513b6540";
 export const PLAYER_RECOVERY_FILE = `pixel-hq/musicbox/${PLAYER_BLOB}/player.py`;
 
 export function pathFromAppHome(path, home = appHome()) {

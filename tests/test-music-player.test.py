@@ -532,7 +532,7 @@ def test_13_single_track_navigation_boundary():
         player.QUEUE_FILE = os.path.join(td, "queue.json")
         player.PREFETCH_PID_FILE = os.path.join(td, "prefetch.pid")
 
-        mock_player = os.path.join(td, "mock_player.sh")
+        mock_player = os.path.join(td, "ffplay")
         with open(mock_player, "w") as f:
             f.write("#!/bin/sh\nsleep 10\n")
         os.chmod(mock_player, 0o755)
@@ -1232,76 +1232,93 @@ def test_23_auto_next_toggle_and_persistence():
             player.set_cache_dir(orig_cache)
     print("PASS: Test 23 - Auto Next toggle and persistence verified")
 
-def test_24_search_queue_and_auto_next():
-    print("=== Test 24: Search Results Queue & Auto Next ===")
+def test_24_near_end_autoplay_prefetch():
+    print("=== Test 24: Near-End Related Autoplay Prefetch ===")
     with tempfile.TemporaryDirectory() as td:
         orig_cache = player.CACHE_DIR
         player.set_cache_dir(td)
-        mock_player = os.path.join(td, "mock_player.sh")
+        mock_player = os.path.join(td, "ffplay")
         with open(mock_player, "w") as f:
             f.write("#!/bin/sh\nsleep 10\n")
         os.chmod(mock_player, 0o755)
 
-        search_items = [
-            {"id": "yt1", "title": "Song One", "url": "https://www.youtube.com/watch?v=yt1aaaaaaaa", "duration": 180, "source": "youtube"},
-            {"id": "sc1", "title": "Song Two", "url": "https://soundcloud.com/artist/two", "duration": 200, "source": "soundcloud"},
-        ]
         related_calls = []
 
         def fake_related(source, url, track_id=None, exclude_ids=None, exclude_urls=None, limit=10):
             related_calls.append((source, url, set(exclude_ids or ()), set(exclude_urls or ())))
+            if len(related_calls) == 1:
+                return [
+                    {"id": "rel1", "title": "Related Song 1", "url": "https://www.youtube.com/watch?v=rel1bbbbbbb", "duration": 190, "source": "youtube", "stream_url": "https://stream/rel1", "resolved_at": int(time.time())}
+                ]
             return [
-                {"id": "sc2", "title": "Related Three", "url": "https://soundcloud.com/artist/three", "duration": 210, "source": "soundcloud", "stream_url": None, "resolved_at": 0}
+                {"id": "rel2", "title": "Related Song 2", "url": "https://www.youtube.com/watch?v=rel2ccccccc", "duration": 210, "source": "youtube", "stream_url": "https://stream/rel2", "resolved_at": int(time.time())}
             ]
 
         with (
             patch.object(player, "find_player_bin", return_value=mock_player),
-            patch.object(player, "extract_stream_info", side_effect=lambda u: ("Resolved", f"https://stream/{u.split('/')[-1]}", 200, None)),
-            patch.object(player, "launch_prefetch_worker"),
+            patch.object(player, "extract_stream_info", side_effect=lambda u: ("Playing Song", f"https://stream/{u[-4:]}", 180, None)),
+            patch.object(player, "launch_prefetch_worker") as prefetch_mock,
             patch.object(player, "fetch_related_tracks", side_effect=fake_related),
         ):
             try:
-                r0 = player.cmd_play_queue(json.dumps(search_items), "0")
+                r0 = player.cmd_play("https://www.youtube.com/watch?v=seed1aaaaaa")
                 assert r0["status"] == "playing"
-                assert "[1/2]" in r0["title"]
-                assert r0["source"] == "youtube"
                 assert r0["autoNext"] is True
-                assert player.read_history()[0]["url"] == search_items[0]["url"]
+                assert player.read_queue() is None
 
-                # Simulate track 1 finishing naturally -> advances to track 2 (SoundCloud)
-                player.stop_process(r0)
+                # Early in playback (30s / 180s): should NOT fetch related tracks yet
                 st = player.read_state()
-                st["startTime"] = int(time.time()) - 185
+                st["startTime"] = int(time.time()) - 30
                 st["duration"] = 180
                 player.write_state(st)
+                st_early = player.cmd_status()
+                assert st_early["status"] == "playing"
+                assert len(related_calls) == 0
+                assert player.read_queue() is None
 
+                # Nearly finished (165s / 180s -> 15s remaining): auto-fetches related & launches prefetch
+                st["startTime"] = int(time.time()) - 165
+                player.write_state(st)
+                st_near = player.cmd_status()
+                assert st_near["status"] == "playing"
+                assert st_near["title"] == "Playing Song"
+                assert len(related_calls) == 1
+                assert "seed1aaaaaa" in related_calls[0][2]
+                q = player.read_queue()
+                assert q is not None and q["kind"] == "autoplay"
+                assert q["current_index"] == 0 and len(q["items"]) == 2
+                assert prefetch_mock.call_count == 1
+
+                # Subsequent status ticks while still playing must not re-fetch
+                player.cmd_status()
+                assert len(related_calls) == 1
+
+                # Track finishes naturally -> immediately starts already-queued track 2
+                player.stop_process(r0)
+                st_done = player.read_state()
+                st_done["startTime"] = int(time.time()) - 185
+                player.write_state(st_done)
                 r1 = player.cmd_status()
                 assert r1["status"] == "playing"
-                assert "[2/2]" in r1["title"]
-                assert r1["source"] == "soundcloud"
+                assert "rel1bbbbbbb" in r1["url"]
+                assert player.read_queue()["current_index"] == 1
 
-                # Simulate track 2 finishing naturally -> extends with related tracks
-                player.stop_process(r1)
-                st2 = player.read_state()
-                st2["startTime"] = int(time.time()) - 205
-                st2["duration"] = 200
-                player.write_state(st2)
+                # Now at last track of queue (index 1 of 2): approaching end extends queue again
+                st1 = player.read_state()
+                st1["startTime"] = int(time.time()) - 175
+                st1["duration"] = 190
+                player.write_state(st1)
+                player.cmd_status()
+                assert len(related_calls) == 2
+                assert "rel1" in related_calls[1][2] and "seed1aaaaaa" in related_calls[1][2]
+                assert len(player.read_queue()["items"]) == 3
 
-                r2 = player.cmd_status()
-                assert r2["status"] == "playing"
-                assert "[3/3]" in r2["title"]
-                assert r2["url"] == "https://soundcloud.com/artist/three"
-                assert len(related_calls) == 1
-                assert "yt1" in related_calls[0][2] and "sc1" in related_calls[0][2]
-
-                # Turn Auto Next OFF -> track 3 completing stops cleanly
+                # Turn Auto Next OFF -> completing track 2 stops without advancing
                 player.cmd_auto_next("false")
-                player.stop_process(r2)
-                st3 = player.read_state()
-                st3["startTime"] = int(time.time()) - 215
-                st3["duration"] = 210
-                player.write_state(st3)
-
+                player.stop_process(r1)
+                st_off = player.read_state()
+                st_off["startTime"] = int(time.time()) - 195
+                player.write_state(st_off)
                 r_idle = player.cmd_status()
                 assert r_idle["status"] == "idle"
                 assert r_idle["autoNext"] is False
@@ -1309,14 +1326,14 @@ def test_24_search_queue_and_auto_next():
             finally:
                 player.cmd_stop()
                 player.set_cache_dir(orig_cache)
-    print("PASS: Test 24 - Search queue and Auto Next verified")
+    print("PASS: Test 24 - Near-end related autoplay prefetch verified")
 
 def test_25_single_track_autoplay_related_and_dedup():
     print("=== Test 25: Single Track Autoplay Related & Deduplication ===")
     with tempfile.TemporaryDirectory() as td:
         orig_cache = player.CACHE_DIR
         player.set_cache_dir(td)
-        mock_player = os.path.join(td, "mock_player.sh")
+        mock_player = os.path.join(td, "ffplay")
         with open(mock_player, "w") as f:
             f.write("#!/bin/sh\nsleep 10\n")
         os.chmod(mock_player, 0o755)
@@ -1454,7 +1471,7 @@ def main():
         test_21_macos_prefetch_worker_ownership()
         test_22_linux_prefetch_worker_ownership()
         test_23_auto_next_toggle_and_persistence()
-        test_24_search_queue_and_auto_next()
+        test_24_near_end_autoplay_prefetch()
         test_25_single_track_autoplay_related_and_dedup()
         test_playback_failure_messages()
         test_check_keeps_independent_dependency_results()

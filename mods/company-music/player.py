@@ -952,7 +952,7 @@ def cmd_prefetch():
             it = q_now["items"][idx]
             if it.get("stream_url") and (now - it.get("resolved_at", 0) < 14400):
                 continue
-            time.sleep(3)
+            time.sleep(1 if idx == cur_idx + 1 else 3)
             ext_title, ext_stream, ext_dur, err = extract_stream_info(it["url"])
             if ext_stream:
                 q_update = read_queue()
@@ -1066,73 +1066,6 @@ def cmd_play_queue_index(index, start_seconds=0):
     write_state(state)
     launch_prefetch_worker()
     return state
-
-def normalize_queue_item(raw_item, default_source="youtube"):
-    if not isinstance(raw_item, dict):
-        return None
-    valid, clean_url = validate_url(raw_item.get("url"))
-    if not valid:
-        return None
-    source = raw_item.get("source")
-    if source not in ("youtube", "soundcloud", "direct"):
-        if "soundcloud.com" in clean_url.lower():
-            source = "soundcloud"
-        elif is_extractor_url(clean_url):
-            source = "youtube"
-        else:
-            source = default_source
-    raw_id = raw_item.get("id")
-    item_id = str(raw_id).strip() if raw_id is not None and str(raw_id).strip() else (extract_video_id(clean_url) or clean_url)
-    dur = parse_search_duration(raw_item.get("duration"))
-    title = str(raw_item.get("title") or "").strip() or derive_direct_title(clean_url)
-    return {
-        "id": item_id,
-        "title": title,
-        "duration": dur,
-        "url": clean_url,
-        "source": source,
-        "stream_url": raw_item.get("stream_url") or None,
-        "resolved_at": int(raw_item.get("resolved_at") or 0),
-    }
-
-def cmd_play_queue(raw_items, raw_index=0):
-    items_input = raw_items
-    if isinstance(raw_items, str):
-        try:
-            items_input = json.loads(raw_items)
-        except ValueError:
-            return with_auto_next({"status": "error", "error": "Invalid queue payload.", "playing": False, "history": read_history()})
-    if not isinstance(items_input, list) or not items_input:
-        return with_auto_next({"status": "error", "error": "Queue is empty.", "playing": False, "history": read_history()})
-
-    normalized = []
-    for raw_item in items_input[:25]:
-        item = normalize_queue_item(raw_item)
-        if item:
-            normalized.append(item)
-    if not normalized:
-        return with_auto_next({"status": "error", "error": "No playable tracks in queue.", "playing": False, "history": read_history()})
-
-    try:
-        index = int(raw_index)
-    except (TypeError, ValueError):
-        index = 0
-    index = max(0, min(index, len(normalized) - 1))
-
-    selected = normalized[index]
-    add_history(selected["url"], selected["title"], selected["source"])
-    stop_current_player(keep_queue=False)
-    queue_data = {
-        "kind": "search",
-        "source": selected["source"],
-        "current_index": index,
-        "items": normalized,
-        "seen_ids": [it["id"] for it in normalized if it.get("id")],
-        "seen_urls": [it["url"] for it in normalized if it.get("url")],
-        "needs_expansion": False,
-    }
-    write_queue(queue_data)
-    return cmd_play_queue_index(index)
 
 def read_history():
     if not os.path.exists(HISTORY_FILE):
@@ -1533,7 +1466,21 @@ def cmd_auto_next(raw_value=None):
 def strip_queue_prefix(title):
     return re.sub(r"^\[\d+/\d+\]\s*", "", str(title or "")).strip()
 
-def extend_or_start_autoplay_queue(current, queue=None):
+AUTOPLAY_PREFETCH_WINDOW = 20
+
+def is_nearly_finished(dur, current_elapsed):
+    if dur <= 0:
+        return False
+    if dur <= AUTOPLAY_PREFETCH_WINDOW:
+        return current_elapsed >= max(5, dur // 2)
+    return (dur - current_elapsed) <= AUTOPLAY_PREFETCH_WINDOW
+
+def has_next_queued_track(queue):
+    if not queue or not queue.get("items"):
+        return False
+    return queue.get("current_index", 0) + 1 < len(queue["items"])
+
+def populate_autoplay_queue(current, queue=None):
     if not isinstance(current, dict):
         return None
     url = current.get("url")
@@ -1565,15 +1512,16 @@ def extend_or_start_autoplay_queue(current, queue=None):
             drop = min(len(combined) - 25, max(0, cur_idx - 5))
             if drop > 0:
                 combined = combined[drop:]
+                cur_idx -= drop
                 next_idx -= drop
         all_ids = list(dict.fromkeys([*(queue.get("seen_ids") or []), *(it["id"] for it in combined if it.get("id"))]))[-50:]
         all_urls = list(dict.fromkeys([*(queue.get("seen_urls") or []), *(it["url"] for it in combined if it.get("url"))]))[-50:]
         queue["items"] = combined
-        queue["current_index"] = cur_idx if next_idx == cur_idx + 1 and cur_idx < len(combined) else max(0, next_idx - 1)
+        queue["current_index"] = cur_idx
         queue["seen_ids"] = all_ids
         queue["seen_urls"] = all_urls
         write_queue(queue)
-        return cmd_play_queue_index(next_idx)
+        return next_idx
 
     item_id = extract_video_id(url) if source == "youtube" else None
     seen_ids = {item_id} if item_id else set()
@@ -1607,7 +1555,21 @@ def extend_or_start_autoplay_queue(current, queue=None):
         "seen_urls": [it["url"] for it in queue_items if it.get("url")],
         "needs_expansion": False,
     })
-    return cmd_play_queue_index(1)
+    return 1
+
+def prepare_autoplay_next(current, queue=None):
+    current["autoplayFetched"] = True
+    write_state(current)
+    next_idx = populate_autoplay_queue(current, queue)
+    if next_idx is not None:
+        launch_prefetch_worker()
+    return next_idx
+
+def extend_or_start_autoplay_queue(current, queue=None):
+    next_idx = populate_autoplay_queue(current, queue)
+    if next_idx is None:
+        return None
+    return cmd_play_queue_index(next_idx)
 
 def cmd_status():
     current = read_state()
@@ -1635,16 +1597,24 @@ def cmd_status():
         current_elapsed = base + max(0, now - current.get("startTime", now))
         current["currentElapsed"] = current_elapsed
         current["history"] = read_history()
+        auto_next = read_auto_next()
+        queue = read_queue()
 
         if is_current_player(current):
+            if (
+                auto_next
+                and not current.get("autoplayFetched")
+                and current.get("source") in ("youtube", "soundcloud")
+                and not has_next_queued_track(queue)
+                and is_nearly_finished(dur, current_elapsed)
+            ):
+                prepare_autoplay_next(current, queue)
             return with_auto_next(current)
 
         is_expired = dur > 0 and current_elapsed >= dur + 1.5
 
         is_completed = is_expired or (dur > 0 and current_elapsed >= max(15, min(dur - 3, int(dur * 0.95)))) or (dur == 0 and current_elapsed >= 15)
-        auto_next = read_auto_next()
 
-        queue = read_queue()
         if queue and queue.get("items"):
             cur_idx = queue.get("current_index", 0)
             items = queue.get("items", [])
@@ -1655,13 +1625,11 @@ def cmd_status():
                     res = cmd_play_queue_index(cur_idx + 1)
                     res["history"] = read_history()
                     return with_auto_next(res)
-                elif queue.get("kind") in ("search", "autoplay"):
+                else:
                     res = extend_or_start_autoplay_queue(current, queue)
                     if res:
                         res["history"] = read_history()
                         return with_auto_next(res)
-                    clear_queue()
-                else:
                     clear_queue()
             else:
                 retry_count = current.get("retry_count", 0)
@@ -1714,7 +1682,7 @@ def cmd_next():
         items = queue.get("items", [])
         if cur_idx + 1 < len(items):
             return cmd_play_queue_index(cur_idx + 1)
-        if queue.get("kind") in ("search", "autoplay"):
+        if queue.get("kind") == "autoplay":
             current = read_state() or items[cur_idx]
             res = extend_or_start_autoplay_queue(current, queue)
             if res:
@@ -2358,10 +2326,6 @@ def run_action(action):
         url = sys.argv[2] if len(sys.argv) > 2 else ""
         preset = sys.argv[3] if len(sys.argv) > 3 else None
         out = cmd_play(url, preset)
-    elif action == "play-queue":
-        items = sys.argv[2] if len(sys.argv) > 2 else "[]"
-        index = sys.argv[3] if len(sys.argv) > 3 else 0
-        out = cmd_play_queue(items, index)
     elif action == "search":
         query = sys.argv[2] if len(sys.argv) > 2 else ""
         source = sys.argv[3] if len(sys.argv) > 3 else "youtube"
@@ -2401,7 +2365,7 @@ def run_action(action):
 
 def main():
     action = sys.argv[1].lower() if len(sys.argv) > 1 else "status"
-    if action in ("play", "play-queue", "pause", "resume", "volume", "auto-next", "stop", "next", "prev", "toggle", "status"):
+    if action in ("play", "pause", "resume", "volume", "auto-next", "stop", "next", "prev", "toggle", "status"):
         with playback_lock(blocking=action != "status") as locked:
             out = run_action(action) if locked else None
     else:

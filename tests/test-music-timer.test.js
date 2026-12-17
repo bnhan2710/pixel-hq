@@ -1192,7 +1192,7 @@ async function testMusicBoxTelemetry() {
   console.log("PASS: MusicBox telemetry sends daily deduplicated anonymous pings and respects opt-out");
 }
 
-async function testMusicBoxAutoNextAndSearchQueue() {
+async function testMusicBoxAutoNextToggleAndSearchPlay() {
   const values = new Map();
   const calls = [];
   let statusAutoNext = true;
@@ -1258,17 +1258,15 @@ async function testMusicBoxAutoNextAndSearchQueue() {
         statusAutoNext = args[2] === "true";
         return { code: 0, stdout: JSON.stringify({ status: "ok", autoNext: statusAutoNext }) };
       }
-      if (action === "play-queue") {
-        const items = JSON.parse(args[2]);
-        const idx = Number(args[3]);
+      if (action === "play") {
         return {
           code: 0,
           stdout: JSON.stringify({
             status: "playing",
             playing: true,
-            url: items[idx].url,
-            title: `[${idx + 1}/${items.length}] ${items[idx].title}`,
-            source: items[idx].source,
+            url: args[2],
+            title: "Second Song",
+            source: "youtube",
             autoNext: statusAutoNext,
             history: [],
           }),
@@ -1281,7 +1279,7 @@ async function testMusicBoxAutoNextAndSearchQueue() {
             status: "playing",
             playing: true,
             url: "https://www.youtube.com/watch?v=q2",
-            title: "[2/2] Second Song",
+            title: "Second Song",
             source: "youtube",
             autoNext: statusAutoNext,
             history: [],
@@ -1319,7 +1317,7 @@ async function testMusicBoxAutoNextAndSearchQueue() {
   assert.strictEqual(statusAutoNext, true);
   assert.ok(labels(music.render()).includes("AUTO NEXT: ON"));
 
-  // Clicking a search result sends play-queue with full search results + clicked index
+  // Clicking a search result plays only the selected track (does NOT queue search results)
   music.searchResults = [
     { id: "q1", title: "First Song", url: "https://www.youtube.com/watch?v=q1", duration: 120, isLive: false, uploader: "A", source: "youtube" },
     { id: "q2", title: "Second Song", url: "https://www.youtube.com/watch?v=q2", duration: 180, isLive: false, uploader: "B", source: "youtube" },
@@ -1330,11 +1328,10 @@ async function testMusicBoxAutoNextAndSearchQueue() {
   for (let i = 0; i < 10 && music.busy; i++) {
     await new Promise(setImmediate);
   }
-  const pqCall = calls.find((c) => c[0] === "play-queue");
-  assert.ok(pqCall);
-  assert.strictEqual(pqCall[2], "1");
-  assert.strictEqual(JSON.parse(pqCall[1]).length, 2);
-  assert.strictEqual(values.get("pixel-hq.music")?.title, "[2/2] Second Song");
+  const playCall = calls.find((c) => c[0] === "play");
+  assert.deepStrictEqual([...playCall], ["play", "https://www.youtube.com/watch?v=q2"]);
+  assert.strictEqual(calls.some((c) => c[0] === "play-queue"), false);
+  assert.strictEqual(values.get("pixel-hq.music")?.title, "Second Song");
 
   // syncStatus syncs autoNext from backend
   statusAutoNext = false;
@@ -1342,7 +1339,7 @@ async function testMusicBoxAutoNextAndSearchQueue() {
   assert.strictEqual(music.autoNext, false);
   assert.ok(labels(music.render()).includes("AUTO NEXT: OFF"));
 
-  console.log("PASS: MusicBox Auto Next toggle, persistence sync, and search-queue playback verified");
+  console.log("PASS: MusicBox Auto Next toggle, persistence sync, and single-track search playback verified");
 }
 
 console.log("=== Running Music Timer & Progression Tests ===");
@@ -1359,4 +1356,4 @@ testMusicBoxDisableToggle();
 testMusicBoxHotkeyAndNotification();
 await testMusicBoxSearchFlow();
 await testMusicBoxTelemetry();
-await testMusicBoxAutoNextAndSearchQueue();
+await testMusicBoxAutoNextToggleAndSearchPlay();

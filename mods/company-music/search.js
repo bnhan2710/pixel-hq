@@ -133,7 +133,7 @@ export function renderSearchResults(self, t, music) {
                   .hover((s) => s.border_color("#89b4fa"))
                   .on_click((_e, cx) => {
                     self.selectedSearchIdx = idx;
-                    self.play(item.url, item.title, cx, results, idx);
+                    self.play(item.url, item.title, cx);
                   })
                   .child(
                     h_flex()

@@ -15,10 +15,11 @@ const box = (frame, fill, shadow) => [
 // The last agents each machine reported, shown at once while knownAgents() checks again.
 const KNOWN = "new-menu.agents";
 
-function formatShortcut(keys, mac) {
+function formatShortcut(keys, platform) {
+  const mac = platform === "macos";
   const labels = mac
     ? { control: "⌃", alt: "⌥", shift: "⇧", platform: "⌘", function: "Fn" }
-    : { control: "Ctrl", alt: "Alt", shift: "⇧", platform: "Super", function: "Fn" };
+    : { control: "Ctrl", alt: "Alt", shift: "⇧", platform: platform === "windows" ? "Win" : "Super", function: "Fn" };
   const modifier = new Map([
     ["ctrl", "control"], ["alt", "alt"], ["shift", "shift"], ["fn", "function"],
     ["cmd", "platform"], ["super", "platform"], ["win", "platform"],
@@ -64,7 +65,7 @@ function formatShortcut(keys, mac) {
 
 function shortcut(name) {
   const k = keys().find(b => b.section === "global" && b.action === name);
-  return formatShortcut(k?.keys, window()?.platform === "macos");
+  return formatShortcut(k?.keys, window()?.platform);
 }
 
 export default class NewMenu extends View {

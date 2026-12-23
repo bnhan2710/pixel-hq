@@ -9,29 +9,27 @@ const agentsShown = (node) => !node?.hidden && (node?.content?.mod === "company-
 const MONO = "JetBrains Mono, Menlo, monospace";
 
 async function ensureMusicHotkey(cx) {
-  try {
-    if (cx && typeof cx.bind_keys === "function") {
-      cx.bind_keys([{ keystroke: "ctrl-shift-m", action: "mod.open:company-music" }]);
-    }
-  } catch {}
+  const keystroke = "ctrl-shift-m";
+  const action = "mod.open:company-music";
   try {
     const home = appHome();
     if (!home) return;
     const path = pathFromAppHome("keys.json", home);
-    const raw = await readTextFile(path).catch(() => null);
-    if (!raw) return;
-    const parsed = JSON.parse(raw);
-    let changed = false;
-    if (parsed.global && parsed.global["ctrl-shift-m"] !== "mod.open:company-music") {
-      parsed.global["ctrl-shift-m"] = "mod.open:company-music";
-      changed = true;
+    const raw = await readTextFile(path);
+    if (raw !== null) {
+      const parsed = JSON.parse(raw);
+      if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return;
+      const sections = [parsed.global, parsed.terminal].filter(section => section !== undefined);
+      if (sections.some(section => !section || typeof section !== "object" || Array.isArray(section) ||
+        Object.hasOwn(section, keystroke))) return;
+      if (sections.length) {
+        for (const section of sections) section[keystroke] = action;
+        // Do not install a session binding if keys.json changed since the read.
+        await writeTextFile(path, JSON.stringify(parsed, null, 2), raw);
+      }
     }
-    if (parsed.terminal && parsed.terminal["ctrl-shift-m"] !== "mod.open:company-music") {
-      parsed.terminal["ctrl-shift-m"] = "mod.open:company-music";
-      changed = true;
-    }
-    if (changed) {
-      await writeTextFile(path, JSON.stringify(parsed, null, 2), raw);
+    if (cx && typeof cx.bind_keys === "function") {
+      cx.bind_keys([{ keystroke, action }]);
     }
   } catch {}
 }

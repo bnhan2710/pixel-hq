@@ -519,30 +519,97 @@ function testMusicBoxDisableToggle() {
   console.log("PASS: MusicBox disable toggle via localStorage and settings verified");
 }
 
-function testMusicBoxHotkeyAndNotification() {
-  function applyHotkey(parsed) {
-    let changed = false;
-    if (parsed.global && parsed.global["ctrl-shift-m"] !== "mod.open:company-music") {
-      parsed.global["ctrl-shift-m"] = "mod.open:company-music";
-      changed = true;
+async function testMusicBoxHotkeyRegistration() {
+  const keystroke = "ctrl-shift-m";
+  const action = "mod.open:company-music";
+  const home = "C:\\Users\\Fixture\\Herdr";
+  const path = `${home}\\keys.json`;
+  const statusSource = readFileSync(new URL("../mods/company-status/main.js", import.meta.url), "utf8");
+  const sources = {
+    "company-status": stripModuleSyntax(statusSource).replace(/^export default class /m, "class ") + "\nensureMusicHotkey",
+    "company-music": musicModuleSource("\nensureMusicHotkey"),
+  };
+
+  for (const [mod, source] of Object.entries(sources)) {
+    const events = [];
+    let raw, readError, writeError;
+    const ensureMusicHotkey = runInNewContext(source, {
+      View: class {},
+      appHome: () => home,
+      readTextFile: async (file) => {
+        assert.equal(file, path);
+        events.push("read");
+        if (readError) throw new Error("read failed");
+        return raw;
+      },
+      writeTextFile: async (file, text, expected) => {
+        assert.equal(file, path);
+        assert.equal(expected, raw);
+        events.push("write");
+        if (writeError) throw new Error("keys.json changed before the write");
+        raw = text;
+      },
+    });
+    const cx = { bind_keys: (bindings) => {
+      assert.equal(bindings.length, 1);
+      assert.equal(bindings[0].keystroke, keystroke);
+      assert.equal(bindings[0].action, action);
+      events.push("bind");
+    } };
+
+    for (const config of [
+      { global: { [keystroke]: "space.next" }, terminal: {} },
+      { global: {}, terminal: { [keystroke]: { command: "space.select", args: { index: 2 } } } },
+      { global: { [keystroke]: action }, terminal: {} },
+      { global: {}, terminal: { [keystroke]: "terminal" } },
+    ]) {
+      events.length = 0;
+      const original = raw = JSON.stringify(config);
+      await ensureMusicHotkey(cx);
+      assert.deepStrictEqual(events, ["read"], `${mod} must not write or bind an occupied key`);
+      assert.equal(raw, original);
     }
-    if (parsed.terminal && parsed.terminal["ctrl-shift-m"] !== "mod.open:company-music") {
-      parsed.terminal["ctrl-shift-m"] = "mod.open:company-music";
-      changed = true;
+
+    events.length = 0;
+    raw = JSON.stringify({ global: { "ctrl-p": "space.switch" }, terminal: { "ctrl-c": "term.copy" } });
+    await ensureMusicHotkey(cx);
+    assert.deepStrictEqual(events, ["read", "write", "bind"], `${mod} must check keys.json before binding`);
+    assert.deepStrictEqual(JSON.parse(raw), {
+      global: { "ctrl-p": "space.switch", [keystroke]: action },
+      terminal: { "ctrl-c": "term.copy", [keystroke]: action },
+    });
+    events.length = 0;
+    await ensureMusicHotkey(cx);
+    assert.deepStrictEqual(events, ["read"], `${mod} must leave the persisted default alone on the next start`);
+
+    events.length = 0;
+    raw = null;
+    await ensureMusicHotkey(cx);
+    assert.deepStrictEqual(events, ["read", "bind"], `${mod} must preserve the session fallback for a missing file`);
+
+    for (const invalid of ['{"global":', "null", '{"global":{},"terminal":[]}']) {
+      events.length = 0;
+      raw = invalid;
+      await ensureMusicHotkey(cx);
+      assert.deepStrictEqual(events, ["read"], `${mod} cannot consider invalid keys.json free`);
     }
-    return { parsed, changed };
+
+    events.length = 0;
+    readError = true;
+    await ensureMusicHotkey(cx);
+    assert.deepStrictEqual(events, ["read"], `${mod} cannot consider an unreadable file free`);
+    readError = false;
+
+    events.length = 0;
+    raw = '{"global":{},"terminal":{}}';
+    writeError = true;
+    await ensureMusicHotkey(cx);
+    assert.deepStrictEqual(events, ["read", "write"], `${mod} must not bind after a stale write fails`);
   }
+  console.log("PASS: Both MusicBox hotkey hooks preserve existing bindings and register only a free shortcut");
+}
 
-  const initial = { global: { "ctrl-p": "space.switch" }, terminal: { "ctrl-c": "term.copy" } };
-  const res1 = applyHotkey(initial);
-  assert.strictEqual(res1.changed, true);
-  assert.strictEqual(res1.parsed.global["ctrl-shift-m"], "mod.open:company-music");
-  assert.strictEqual(res1.parsed.terminal["ctrl-shift-m"], "mod.open:company-music");
-  assert.strictEqual(res1.parsed.global["ctrl-p"], "space.switch");
-
-  const res2 = applyHotkey(res1.parsed);
-  assert.strictEqual(res2.changed, false);
-
+function testMusicBoxSettingsSynchronization() {
   function syncSettings(parsed, disabled) {
     let changed = false;
     if (disabled) {
@@ -567,7 +634,7 @@ function testMusicBoxHotkeyAndNotification() {
   assert.strictEqual(s2.changed, true);
   assert.strictEqual("musicbox" in s2.parsed, false);
 
-  console.log("PASS: MusicBox hotkey registration and settings synchronization verified");
+  console.log("PASS: MusicBox settings synchronization verified");
 }
 
 function elementStub() {
@@ -1353,7 +1420,8 @@ await testLinuxAndWindowsInstallProgress();
 await testSetupStageHandoffAndRetry();
 await testWindowsSetupRecovery();
 testMusicBoxDisableToggle();
-testMusicBoxHotkeyAndNotification();
+await testMusicBoxHotkeyRegistration();
+testMusicBoxSettingsSynchronization();
 await testMusicBoxSearchFlow();
 await testMusicBoxTelemetry();
 await testMusicBoxAutoNextToggleAndSearchPlay();

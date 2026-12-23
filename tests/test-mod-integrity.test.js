@@ -241,6 +241,24 @@ for (const file of jsFiles) {
 logPass(`Scanned ${svgFiles.length} SVGs and ${jsFiles.length} JS files for Pixel Art guidelines`);
 
 // -------------------------------------------------------------
+// Check 6: Shared Pet Renderer Copies
+// -------------------------------------------------------------
+logHeader("6. Checking Shared Pet Renderers Stay In Sync");
+const duckOffice = path.join(REPO_ROOT, "mods/company-agents/duck.js");
+const duckPane = path.join(REPO_ROOT, "mods/company-pane/duck.js");
+const duckOfficeRel = path.relative(REPO_ROOT, duckOffice);
+const duckPaneRel = path.relative(REPO_ROOT, duckPane);
+if (fs.readFileSync(duckOffice, "utf8") !== fs.readFileSync(duckPane, "utf8")) {
+  logError(
+    duckOfficeRel,
+    1,
+    `${duckOfficeRel} and ${duckPaneRel} must match. Update both copies so office and pane-header pets stay identical.`
+  );
+} else {
+  logPass(`Confirmed ${duckOfficeRel} and ${duckPaneRel} are identical`);
+}
+
+// -------------------------------------------------------------
 // Summary
 // -------------------------------------------------------------
 console.log(`\n======================================================`);

@@ -10,6 +10,7 @@ const desks = (...cwds) => cwds.map((cwd, i) => ({ address: `t${i + 1}`, cwd }))
 const ok = (stdout) => ({ code: 0, stdout });
 const gitCall = (cwd, ...args) => ["git", args, { cwd, timeout: 8000 }];
 const probe = (cwd) => gitCall(cwd, "rev-parse", "--show-toplevel", "--path-format=absolute", "--git-common-dir");
+const heads = (common) => gitCall(common, "worktree", "list", "--porcelain");
 const status = (cwd) => gitCall(cwd, "--no-optional-locks", "status", "--porcelain=v1", "-z");
 
 async function scan(items, git) {
@@ -41,7 +42,7 @@ test("two subfolders share one status and independent file sets", async () => {
 test("two worktrees check status separately and flag only overlapping files", async () => {
   const { calls, snap } = await scan(desks("/repo", "/repo-wt"), (cwd, args) =>
     ok(args[0] === "rev-parse" ? `${cwd}\n/repo/.git\n` : ` M shared.js\0?? ${cwd.slice(1)}.js\0`));
-  assert.deepEqual(calls, [probe("/repo"), probe("/repo-wt"), status("/repo"), status("/repo-wt")]);
+  assert.deepEqual(calls, [probe("/repo"), probe("/repo-wt"), status("/repo"), status("/repo-wt"), heads("/repo/.git")]);
   assert.deepEqual(clashes(snap, () => false).get("t1"), { kind: "file", others: ["t2"], files: ["shared.js"] });
 });
 
@@ -205,6 +206,75 @@ test("real Git reports Unicode edits and only the new name for a rename", async 
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }
+});
+
+test("real Git keeps the clash after commits, until one branch has the other's work", async () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "pixel-hq-crew-"));
+  try {
+    const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !/^GIT_/i.test(key)));
+    env.HOME = env.XDG_CONFIG_HOME = tmp;
+    for (const who of ["AUTHOR", "COMMITTER"]) { env[`GIT_${who}_NAME`] = "Fixture"; env[`GIT_${who}_EMAIL`] = "fixture@example.invalid"; }
+    const run = (cwd, args) => {
+      const { status: code, stdout, stderr } = spawnSync("git", args, { env, encoding: "utf8", timeout: 8000, cwd });
+      return { code, stdout, stderr };
+    };
+    const git = (cwd, ...args) => { const r = run(cwd, args); assert.equal(r.code, 0, r.stderr); return r.stdout; };
+    const write = (cwd, file, text) => fs.writeFileSync(path.join(cwd, file), text);
+    const commit = (cwd, file, text) => { write(cwd, file, text); git(cwd, "add", "."); git(cwd, "commit", "-qm", file); };
+    const root = fs.realpathSync(tmp).split(path.sep).join("/");
+    const [main, a, b, orphan] = ["main", "a", "b", "orphan"].map((name) => `${root}/${name}`);
+    git(root, "init", "-q", main);
+    commit(main, "app.js", "1\n");
+    git(main, "worktree", "add", "-q", "-b", "a", a);
+    git(main, "worktree", "add", "-q", "-b", "b", b);
+    const check = async (...cwds) => {
+      const { calls, snap } = await scan(desks(...cwds), run);
+      return { files: clashes(snap, () => false).get("t1")?.files ?? [], asked: calls.filter(([, args]) => ["merge-base", "diff"].includes(args[0])).length };
+    };
+
+    write(a, "app.js", "a\n");
+    write(b, "app.js", "b\n");
+    assert.deepEqual(await check(a, b), { files: ["app.js"], asked: 0 }, "nobody has committed");
+    commit(a, "app.js", "a\n");
+    assert.deepEqual((await check(a, b)).files, ["app.js"], "one has committed");
+    commit(b, "app.js", "b\n");
+    assert.deepEqual((await check(a, b)).files, ["app.js"], "both have committed");
+    assert.deepEqual(await check(a, b), { files: ["app.js"], asked: 0 }, "nothing moved, so nothing is asked again");
+    assert.deepEqual(await check(b, a), { files: ["app.js"], asked: 0 }, "the order of the desks doesn't matter");
+
+    assert.notEqual(run(a, ["merge", "-q", "b"]).code, 0);
+    commit(a, "app.js", "a and b\n");
+    assert.deepEqual((await check(a, b)).files, [], "one has merged the other");
+
+    // Both branches get the same commit from main, then change different files.
+    commit(main, "shared.js", "1\n");
+    for (const cwd of [a, b]) git(cwd, "reset", "-q", "--hard", git(main, "rev-parse", "HEAD").trim());
+    commit(a, "only a.js", "a\n");
+    commit(b, "only b.js", "b\n");
+    assert.deepEqual((await check(a, b)).files, [], "shared commits are nobody's change");
+
+    git(main, "worktree", "add", "-q", "--detach", orphan);
+    git(orphan, "checkout", "-q", "--orphan", "orphan");
+    assert.deepEqual((await check(a, orphan)).files, [], "a branch without commits");
+    commit(orphan, "only a.js", "other\n");
+    assert.deepEqual(await check(a, orphan), { files: [], asked: 1 }, "no common history");
+    assert.deepEqual(await check(a, orphan), { files: [], asked: 0 }, "and that is remembered too");
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test("a failed history lookup is tried again on the next scan", async () => {
+  let fail = true;
+  const git = (cwd, args) => {
+    if (args[0] === "rev-parse") return ok(`${cwd}\n/repo/.git\n`);
+    if (args[0] === "worktree") return ok("worktree /repo\nHEAD c1\n\nworktree /repo-wt\nHEAD c2\n");
+    if (args[0] === "merge-base") return fail ? { code: 128, stderr: "fatal" } : ok("c0\n");
+    return ok(args[0] === "diff" ? "shared.js\0" : "");
+  };
+  assert.equal(clashes((await scan(desks("/repo", "/repo-wt"), git)).snap, () => false).size, 0);
+  fail = false;
+  assert.deepEqual(clashes((await scan(desks("/repo", "/repo-wt"), git)).snap, () => false).get("t1").files, ["shared.js"]);
 });
 
 // A repo at /srv/app without the ticket's branch; every other folder is outside Git.

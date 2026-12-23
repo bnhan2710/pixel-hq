@@ -108,7 +108,33 @@ Or by hand: copy `layouts/`, `mods/` and `themes/` into `~/.config/herdr-app/`, 
 then pick **pixel-hq** in Settings > Look. It brings its own **pixel-hq** theme, dark even when your system is in light mode.
 
 Mods are trusted code and Herdr does not sandbox them. This repo is about 4,200 lines of JavaScript. The only programs it runs are local helpers
-(`mkdir`, `cp`, `open`, `git` to see what each desk changed and to make worktrees when you hire, and Chrome/ImageMagick when you convert an animated picture in the figures editor). The one thing it writes outside its own folders is the OpenCode status plugin described below (only if OpenCode is installed, once, never overwriting). It talks to GitHub for updates: the update check reads public release metadata, and pressing **Update now** downloads this repo's files (see "Update"). The only other outbound requests are the anonymous daily heartbeats described above. Read it before you install it.
+(`mkdir`, `cp`, `open`, `git` to see what each desk changed and to make worktrees when you hire, and Chrome/ImageMagick when you convert an animated picture in the figures editor). It also sets up the agents you have, which writes a few files outside its own folders: see the list below. It talks to GitHub for updates: the update check reads public release metadata, and pressing **Update now** downloads this repo's files (see "Update"). The only other outbound requests are the anonymous daily heartbeats described above. Read it before you install it.
+
+### What it writes outside its own folders
+
+Its own files are the ones you copied into `~/.config/herdr-app/`, plus the figures and names you set in the office. Everything in this table happens by itself, when the layout starts or while it runs, and only for tools you already have. While Claude Code, Codex, OpenCode or Antigravity is working, Pixel HQ waits before it writes that tool's files.
+
+| File | What changes | How to undo it |
+| --- | --- | --- |
+| `~/.config/opencode/plugins/opencode-status.js` | Adds the OpenCode status plugin, and replaces it when Pixel HQ has a newer version | Delete the file. It is not added again |
+| `~/.config/opencode/plugins/pixel-hq-hp/` | Adds the OpenCode HP plugin, and replaces it when Pixel HQ has a newer version | Delete the folder. It is not added again |
+| `~/.claude/pixel-hq-statusline.sh`, `~/.claude/settings.json` \* | Copies the status line script on every start. Points `statusLine` at it if that is empty or already Pixel HQ's | Set your own `statusLine` and Pixel HQ leaves it alone. The script comes back until you remove Pixel HQ |
+| `~/.gemini/antigravity-cli/pixel-hq-statusline.sh`, `settings.json` in the same folder \* | The same for Antigravity | The same as for Claude Code |
+| `~/.gemini/antigravity-cli/antigravity-oauth-token` | When the `agy` login has expired, saves the refreshed token that the quota bar needs | Nothing to undo: it is still your `agy` login |
+| `~/.codex/pixel-hq-vitals.py` \* | Copies the script that reads Codex's token count, on every start | Remove Pixel HQ, then delete the file |
+| `~/.hermes/plugins/pixel-hq-status/`, and the same folder in every `~/.hermes/profiles/<name>/` (macOS and Linux) | Adds and enables the Hermes plugin, and replaces it when Pixel HQ has a newer version. Adds `HC_TERMINAL_ID` once to `terminal.client_env_passthrough` in the Hermes config. Leaves two empty marker files, `.pixel-hq-status-installed` and `.pixel-hq-status-tui` | Delete the plugin folder and take `HC_TERMINAL_ID` out of the config. Keep the marker files: they stop Pixel HQ from adding both again |
+| `~/.gemini/settings.json` (macOS) | Adds a `SessionStart` hook named `pixel-hq-session-start`, unless hooks are turned off there | Remove Pixel HQ, then delete the hook. While Pixel HQ is installed it comes back on the next start |
+| `~/.config/herdr-app/keys.json` | Adds `ctrl-shift-m` for MusicBox, if the file has shortcuts and that key is free | Give `ctrl-shift-m` another action. If you only delete the line, it comes back on the next start |
+| `~/.cache/pixel-hq/` | Keeps MusicBox's history, queue and log, the `agy` client id, and which Gemini CLI session runs in which terminal | Delete the folder |
+
+\* Also on every remote machine that has a space in Herdr.
+
+These happen only when you ask for them:
+
+- Hiding MusicBox from the status bar sets `musicbox` in `~/.config/herdr-app/settings.json`. Showing it again removes it.
+- The install button in MusicBox installs the missing programs (Python, FFmpeg, yt-dlp) with Homebrew, your Linux package manager or WinGet.
+- Hiring in a worktree creates a folder in `.worktrees/` next to your repo. `git worktree remove` deletes it.
+- `claude-activity.py install` adds hooks to `~/.claude/settings.json` (see "Papers on the desk").
 
 ## Update
 
@@ -128,9 +154,7 @@ Herdr does not know how full an agent's context is, so each agent has its own wa
 
 - **Codex:** nothing to set up. Pixel HQ reads the token count Codex writes to its session file (`~/.codex/sessions`, found through the process that has it open, or by folder) every few seconds. macOS and Linux (it needs `sh` and `lsof`).
 - **OpenCode:** nothing to set up. Pixel HQ reports the last answer's tokens against the model's context window, on both 1.x and 2.x, from one TUI plugin ([`opencode-hp/`](mods/company-agents/opencode-hp/), a directory package in `~/.config/opencode/plugins/` — auto-discovered by every running TUI, hot-reloaded on save): 1.x loads its `tui` export, 2.x its `setup`; 1.x additionally has a fallback in the status plugin. OpenCode has no plan-quota source surfaced here, so OpenCode desks get the HP bar and papers, no SP bar.
-- **Claude Code:** a status line has to tell Herdr. [`claude-statusline.sh`](mods/company-agents/claude-statusline.sh) does that (it labels the terminal with the context percentage, how much of the 5-hour window is left and the effort level); it needs `python3`. Ask your agent:
-
-> Set my Claude Code status line (`statusLine` in `~/.claude/settings.json`) to `sh ~/.config/herdr-app/mods/company-agents/claude-statusline.sh`, keeping the rest of my settings. If I already have a status line, tell me first.
+- **Claude Code:** a status line has to tell Herdr. [`claude-statusline.sh`](mods/company-agents/claude-statusline.sh) does that (it labels the terminal with the context percentage, how much of the 5-hour window is left and the effort level); it needs `python3`. Pixel HQ sets it up by itself: it copies the script to `~/.claude/pixel-hq-statusline.sh` and points `statusLine` in `~/.claude/settings.json` at it. If you already have your own status line, it stays, and the Claude Code desks get no context or quota from it. To use Pixel HQ's instead, set the `statusLine` command to `sh ~/.claude/pixel-hq-statusline.sh`.
 
 - **Claude Code's shell commands and sub-agents** (runners, rack LEDs and interns): a hook has to tell Herdr. [`claude-activity.py`](mods/company-agents/claude-activity.py) counts Bash commands in flight and running sub-agents and labels the terminal with them (`agent.jobs`, `agent.jobs_started`, `agent.threads`). It is opt-in and needs `python3`. One command adds the hooks to `~/.claude/settings.json`, keeping your own hooks and saving the original as `settings.json.pixel-hq.bak` (run it again any time, it never duplicates):
 

@@ -105,7 +105,33 @@ Hoặc làm tay: chép `layouts/`, `mods/` và `themes/` vào `~/.config/herdr-a
 sau đó chọn **pixel-hq** trong Settings > Look. Layout tự mang theme **pixel-hq**, luôn tối kể cả khi hệ thống đang ở chế độ sáng.
 
 Mod là code được tin cậy và Herdr không chạy chúng trong sandbox. Repo này có khoảng 4.200 dòng JavaScript. Các chương trình duy nhất nó chạy là các công cụ cục bộ
-(`mkdir`, `cp`, `open`, `git` để xem mỗi bàn đã sửa gì và tạo worktree khi bạn thuê staff, và Chrome/ImageMagick khi bạn chuyển đổi ảnh động trong trình chỉnh figures). Điều duy nhất nó ghi ra ngoài thư mục của mình là plugin trạng thái OpenCode ở mục bên dưới (chỉ khi máy có OpenCode, một lần, không ghi đè). Nó kết nối tới GitHub để cập nhật: phần kiểm tra cập nhật đọc thông tin phát hành công khai, còn khi bạn bấm **Update now** thì nó tải các file của repo này (xem "Cập nhật"). Ngoài ra chỉ có các ping ẩn danh mỗi ngày đã mô tả ở trên. Hãy đọc code trước khi cài.
+(`mkdir`, `cp`, `open`, `git` để xem mỗi bàn đã sửa gì và tạo worktree khi bạn thuê staff, và Chrome/ImageMagick khi bạn chuyển đổi ảnh động trong trình chỉnh figures). Nó cũng thiết lập các agent bạn đang có, nên ghi vài file ra ngoài thư mục của mình: xem danh sách bên dưới. Nó kết nối tới GitHub để cập nhật: phần kiểm tra cập nhật đọc thông tin phát hành công khai, còn khi bạn bấm **Update now** thì nó tải các file của repo này (xem "Cập nhật"). Ngoài ra chỉ có các ping ẩn danh mỗi ngày đã mô tả ở trên. Hãy đọc code trước khi cài.
+
+### Những gì nó ghi ra ngoài thư mục của mình
+
+File của riêng nó là những file bạn đã chép vào `~/.config/herdr-app/`, cùng với figures và tên bạn đặt trong văn phòng. Mọi thứ trong bảng này tự diễn ra, khi layout khởi động hoặc trong lúc nó chạy, và chỉ với những công cụ bạn đã có. Khi Claude Code, Codex, OpenCode hoặc Antigravity đang làm việc, Pixel HQ đợi rồi mới ghi file của công cụ đó.
+
+| File | Thay đổi gì | Cách hoàn tác |
+| --- | --- | --- |
+| `~/.config/opencode/plugins/opencode-status.js` | Thêm plugin trạng thái OpenCode, và thay bằng bản mới khi Pixel HQ có bản mới hơn | Xóa file. Nó không được thêm lại |
+| `~/.config/opencode/plugins/pixel-hq-hp/` | Thêm plugin HP cho OpenCode, và thay bằng bản mới khi Pixel HQ có bản mới hơn | Xóa thư mục. Nó không được thêm lại |
+| `~/.claude/pixel-hq-statusline.sh`, `~/.claude/settings.json` \* | Chép script status line mỗi lần khởi động. Trỏ `statusLine` tới script đó nếu mục này đang trống hoặc đã là của Pixel HQ | Đặt `statusLine` của riêng bạn thì Pixel HQ không đụng tới. Script vẫn được chép lại cho đến khi bạn gỡ Pixel HQ |
+| `~/.gemini/antigravity-cli/pixel-hq-statusline.sh`, `settings.json` trong cùng thư mục \* | Tương tự, cho Antigravity | Giống như với Claude Code |
+| `~/.gemini/antigravity-cli/antigravity-oauth-token` | Khi đăng nhập `agy` hết hạn, lưu token đã refresh để thanh quota dùng | Không cần hoàn tác: đó vẫn là đăng nhập `agy` của bạn |
+| `~/.codex/pixel-hq-vitals.py` \* | Chép script đọc số token của Codex, mỗi lần khởi động | Gỡ Pixel HQ rồi xóa file |
+| `~/.hermes/plugins/pixel-hq-status/`, và cùng thư mục đó trong mỗi `~/.hermes/profiles/<name>/` (macOS và Linux) | Thêm và bật plugin Hermes, và thay bằng bản mới khi Pixel HQ có bản mới hơn. Thêm `HC_TERMINAL_ID` một lần vào `terminal.client_env_passthrough` trong config của Hermes. Để lại hai file đánh dấu rỗng, `.pixel-hq-status-installed` và `.pixel-hq-status-tui` | Xóa thư mục plugin và bỏ `HC_TERMINAL_ID` khỏi config. Giữ lại hai file đánh dấu: nhờ chúng Pixel HQ không thêm lại |
+| `~/.gemini/settings.json` (macOS) | Thêm hook `SessionStart` tên `pixel-hq-session-start`, trừ khi hook đã bị tắt trong file đó | Gỡ Pixel HQ rồi xóa hook. Khi Pixel HQ còn được cài, hook sẽ có lại ở lần khởi động sau |
+| `~/.config/herdr-app/keys.json` | Thêm `ctrl-shift-m` cho MusicBox, nếu file đã có phím tắt và phím này còn trống | Gán `ctrl-shift-m` cho hành động khác. Nếu chỉ xóa dòng đó, nó sẽ có lại ở lần khởi động sau |
+| `~/.cache/pixel-hq/` | Giữ lịch sử, hàng đợi và log của MusicBox, client id của `agy`, và phiên Gemini CLI nào chạy ở terminal nào | Xóa thư mục |
+
+\* Cả trên mỗi máy từ xa có space trong Herdr.
+
+Những việc sau chỉ xảy ra khi bạn yêu cầu:
+
+- Ẩn MusicBox khỏi thanh trạng thái sẽ đặt `musicbox` trong `~/.config/herdr-app/settings.json`. Hiện lại thì mục đó được xóa.
+- Nút cài đặt trong MusicBox cài các chương trình còn thiếu (Python, FFmpeg, yt-dlp) bằng Homebrew, trình quản lý gói của Linux hoặc WinGet.
+- Thuê staff trong worktree sẽ tạo một thư mục trong `.worktrees/` cạnh repo của bạn. `git worktree remove` sẽ xóa nó.
+- `claude-activity.py install` thêm hook vào `~/.claude/settings.json`.
 
 ## Cập nhật
 
@@ -125,9 +151,7 @@ Herdr không biết context của agent đầy bao nhiêu, nên mỗi agent có 
 
 - **Codex:** không cần cài gì. Pixel HQ đọc số token mà Codex ghi vào file phiên của nó (`~/.codex/sessions`, tìm qua tiến trình đang mở file đó, hoặc theo thư mục) mỗi vài giây. Chạy trên macOS và Linux (cần `sh` và `lsof`).
 - **OpenCode:** cũng không cần cài gì. Pixel HQ báo số token của câu trả lời gần nhất so với cửa sổ context của model, trên cả 1.x lẫn 2.x, từ một TUI plugin duy nhất ([`opencode-hp/`](mods/company-agents/opencode-hp/), một directory package trong `~/.config/opencode/plugins/` — mọi TUI đang chạy tự phát hiện, tự nạp lại khi file đổi): 1.x nạp export `tui`, 2.x nạp `setup`; riêng 1.x còn có đường dự phòng trong status plugin. OpenCode không có nguồn quota gói được công bố ở đây, nên bàn OpenCode chỉ có thanh HP và chồng giấy, không có bar SP.
-- **Claude Code:** cần status line báo cho Herdr. [`claude-statusline.sh`](mods/company-agents/claude-statusline.sh) làm việc đó (gắn nhãn phần trăm context, phần cửa sổ 5 giờ còn lại và mức effort cho terminal); cần `python3`. Nhờ agent của bạn:
-
-> Set my Claude Code status line (`statusLine` in `~/.claude/settings.json`) to `sh ~/.config/herdr-app/mods/company-agents/claude-statusline.sh`, keeping the rest of my settings. If I already have a status line, tell me first.
+- **Claude Code:** cần status line báo cho Herdr. [`claude-statusline.sh`](mods/company-agents/claude-statusline.sh) làm việc đó (gắn nhãn phần trăm context, phần cửa sổ 5 giờ còn lại và mức effort cho terminal); cần `python3`. Pixel HQ tự thiết lập: nó chép script vào `~/.claude/pixel-hq-statusline.sh` và trỏ `statusLine` trong `~/.claude/settings.json` tới đó. Nếu bạn đã có status line riêng thì nó được giữ nguyên, và các bàn Claude Code không nhận được context hay quota từ đó. Muốn dùng của Pixel HQ, đặt lệnh `statusLine` thành `sh ~/.claude/pixel-hq-statusline.sh`.
 
 - **Antigravity (`agy`):** không cần cài gì. Pixel HQ đọc file transcript cuộc trò chuyện trong `~/.gemini/antigravity-cli/brain/` (tìm hội thoại gần nhất của workspace trong `history.jsonl`) và tính số token (`input_tokens + cache_read_tokens`) so với cửa sổ context 1M token mỗi vài giây — đó là HP. SP đọc phần quota còn lại của gói từ đúng usage API mà `agy` CLI dùng (token ở `~/.gemini/antigravity-cli/antigravity-oauth-token`, tự refresh; `AGY_HOME` được tôn trọng với cài đặt lạ) và hiện ra bucket model eo hẹp nhất ([`agy-quota.py`](mods/company-agents/agy-quota.py)). macOS, Linux và Windows (SP cần `python3` hoặc `python`; script không mang credential riêng — nó đọc public OAuth pair từ chính binary `agy` đã cài và cache lại trong `~/.cache/pixel-hq/`).
 

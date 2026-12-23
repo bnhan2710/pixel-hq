@@ -3,7 +3,7 @@
 
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input } from "gpui-base";
-import { spaces, agents, run, theme, props, closeOverlay, nextCommand } from "herdr";
+import { spaces, agents, run, theme, props, closeOverlay, nextCommand, window } from "herdr";
 
 const MONO = "JetBrains Mono, Menlo, monospace";
 
@@ -55,8 +55,7 @@ export default class CompanySwitcher extends View {
     });
   }
 
-  filteredSpaces() {
-    const all = spaces() ?? [];
+  filteredSpaces(all = spaces() ?? []) {
     if (!this.filter) return all;
     return all.filter((s, i) => {
       const name = (s.name ?? "").toLowerCase();
@@ -78,7 +77,10 @@ export default class CompanySwitcher extends View {
 
   render(cx) {
     const t = theme();
-    const list = this.filteredSpaces();
+    const all = spaces() ?? [];
+    const floorNums = new Map(all.map((s, idx) => [s.id, idx + 1]));
+    const list = this.filteredSpaces(all);
+    const shortcutMod = window()?.platform === "macos" ? "CTRL" : "ALT";
     const agList = agents() ?? [];
     const crewMap = new Map();
     for (const a of agList) {
@@ -261,6 +263,7 @@ export default class CompanySwitcher extends View {
                 list.map((s, i) => {
                   const on = s.active;
                   const isSel = this.selected === i;
+                  const floorNum = floorNums.get(s.id) ?? i + 1;
                   const crew = crewMap.get(s.id) ?? [];
                   const working = crew.filter((a) => a.status === "working").length;
                   const blocked = crew.filter((a) => a.status === "blocked").length;
@@ -298,7 +301,7 @@ export default class CompanySwitcher extends View {
                             .text_size(9.5)
                             .font_bold()
                             .text_color(isSel ? "#89b4fa" : "#a6adc8")
-                            .child(`F${i + 1}`)
+                            .child(`F${floorNum}`)
                         )
                         .child(
                           v_flex()
@@ -359,18 +362,20 @@ export default class CompanySwitcher extends View {
                               ),
                           ),
                         )
-                        .child(
-                          div()
-                            .px(5)
-                            .py(1.5)
-                            .bg("#11111b")
-                            .border_1()
-                            .border_color("#45475a")
-                            .text_size(9)
-                            .font_family(MONO)
-                            .font_bold()
-                            .text_color("#a6adc8")
-                            .child(`ALT+${i + 1}`)
+                        .when(floorNum <= 9, (ch) =>
+                          ch.child(
+                            div()
+                              .px(5)
+                              .py(1.5)
+                              .bg("#11111b")
+                              .border_1()
+                              .border_color("#45475a")
+                              .text_size(9)
+                              .font_family(MONO)
+                              .font_bold()
+                              .text_color("#a6adc8")
+                              .child(`${shortcutMod}+${floorNum}`),
+                          ),
                         ),
                     );
                 }),

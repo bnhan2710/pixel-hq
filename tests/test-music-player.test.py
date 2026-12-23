@@ -1237,10 +1237,24 @@ def test_24_near_end_autoplay_prefetch():
     with tempfile.TemporaryDirectory() as td:
         orig_cache = player.CACHE_DIR
         player.set_cache_dir(td)
-        mock_player = os.path.join(td, "ffplay")
-        with open(mock_player, "w") as f:
-            f.write("#!/bin/sh\nsleep 10\n")
-        os.chmod(mock_player, 0o755)
+
+        # Use test-owned children. On macOS a shell script named ffplay still
+        # identifies itself as a shell, and an unreaped exit still has a PID.
+        processes = {}
+
+        def spawn_mock_player(*args, **kwargs):
+            proc = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"])
+            processes[proc.pid] = proc
+            return proc, None
+
+        def is_mock_player(state):
+            proc = processes.get(state.get("pid"))
+            return proc is not None and proc.poll() is None
+
+        def finish_track(state):
+            proc = processes[state["pid"]]
+            proc.terminate()
+            proc.wait(timeout=3)
 
         related_calls = []
 
@@ -1255,7 +1269,9 @@ def test_24_near_end_autoplay_prefetch():
             ]
 
         with (
-            patch.object(player, "find_player_bin", return_value=mock_player),
+            patch.object(player, "find_player_bin", return_value="ffplay"),
+            patch.object(player, "spawn_player_process", side_effect=spawn_mock_player),
+            patch.object(player, "is_current_player", side_effect=is_mock_player),
             patch.object(player, "extract_stream_info", side_effect=lambda u: ("Playing Song", f"https://stream/{u[-4:]}", 180, None)),
             patch.object(player, "launch_prefetch_worker") as prefetch_mock,
             patch.object(player, "fetch_related_tracks", side_effect=fake_related),
@@ -1294,7 +1310,7 @@ def test_24_near_end_autoplay_prefetch():
                 assert len(related_calls) == 1
 
                 # Track finishes naturally -> immediately starts already-queued track 2
-                player.stop_process(r0)
+                finish_track(r0)
                 st_done = player.read_state()
                 st_done["startTime"] = int(time.time()) - 185
                 player.write_state(st_done)
@@ -1315,7 +1331,7 @@ def test_24_near_end_autoplay_prefetch():
 
                 # Turn Auto Next OFF -> completing track 2 stops without advancing
                 player.cmd_auto_next("false")
-                player.stop_process(r1)
+                finish_track(r1)
                 st_off = player.read_state()
                 st_off["startTime"] = int(time.time()) - 195
                 player.write_state(st_off)
@@ -1325,6 +1341,10 @@ def test_24_near_end_autoplay_prefetch():
                 assert player.read_queue() is None
             finally:
                 player.cmd_stop()
+                for proc in processes.values():
+                    if proc.poll() is None:
+                        proc.kill()
+                    proc.wait()
                 player.set_cache_dir(orig_cache)
     print("PASS: Test 24 - Near-end related autoplay prefetch verified")
 

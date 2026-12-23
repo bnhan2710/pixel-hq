@@ -63,9 +63,50 @@ async function repoPaths(exec, cwd) {
   return { top, common: commonPath(top, common) };
 }
 
-// Where is each desk working? items: [{ address, cwd }] -> Map(address -> { cwd, top, common, files }).
+// Git's answers about pairs of commits. They never change, so each is kept for as long as a desk needs it.
+let history = new Map();
+
+// What each branch has committed since it split from each of the others: Map(top -> Map(other top -> [path])).
+// Costs one Git call when no branch has moved.
+async function committedFor(exec, common, tops, next) {
+  const heads = new Map(), out = new Map(tops.map((top) => [top, new Map()]));
+  let top;
+  for (const line of ((await run(exec, common, ["worktree", "list", "--porcelain"])) ?? "").split(/\r?\n/)) {
+    if (line.startsWith("worktree ")) top = line.slice(9);
+    // An unborn branch has an all-zero HEAD.
+    else if (line.startsWith("HEAD ") && out.has(top) && !/^0+$/.test(line.slice(5))) heads.set(top, line.slice(5));
+  }
+  const ask = async (...args) => {
+    const key = args.join(" ");
+    if (!next.has(key)) {
+      if (history.has(key)) next.set(key, history.get(key));
+      else {
+        const r = await Promise.resolve(exec("git", args, { cwd: common, timeout: 8000 })).catch(() => null);
+        // merge-base exits with 1 when there is no common history. Other failures are tried again on the next scan.
+        if (r?.code !== 0 && r?.code !== 1) return "";
+        next.set(key, r.stdout ?? "");
+      }
+    }
+    return next.get(key);
+  };
+  const desks = [...heads];
+  for (let i = 0; i < desks.length; i++) {
+    for (let j = i + 1; j < desks.length; j++) {
+      const [a, b] = [desks[i], desks[j]];
+      if (a[1] === b[1]) continue;
+      const base = (await ask("merge-base", ...[a[1], b[1]].sort())).trim();
+      if (!base) continue;
+      for (const [[mine, head], [other]] of [[a, b], [b, a]]) {
+        if (head !== base) out.get(mine).set(other, (await ask("diff", "--name-only", "-z", base, head)).split("\0").filter(Boolean));
+      }
+    }
+  }
+  return out;
+}
+
+// Where is each desk working? items: [{ address, cwd }] -> Map(address -> { cwd, top, common, files, committed? }).
 // `top` is the worktree root and `common` identifies the repo across worktrees. Both are null outside Git.
-// Only repos shared by two or more desks need `files` for clashes().
+// Only repos shared by two or more desks need `files` for clashes(), and only those with two or more worktrees `committed`.
 export async function snapshot(exec, items) {
   const desks = new Map(items.map((it) => [it.address, it]));
   const byCwd = new Map();
@@ -79,22 +120,29 @@ export async function snapshot(exec, items) {
     const common = byCwd.get(cwd)?.common;
     if (common) commonCounts.set(common, (commonCounts.get(common) ?? 0) + 1);
   }
-  const byTop = new Map();
+  const byTop = new Map(), topsOf = new Map();
   for (const repo of byCwd.values()) {
-    if (repo && commonCounts.get(repo.common) >= 2) byTop.set(repo.top, null);
+    if (!repo || commonCounts.get(repo.common) < 2) continue;
+    byTop.set(repo.top, null);
+    topsOf.set(repo.common, (topsOf.get(repo.common) ?? new Set()).add(repo.top));
   }
-  await Promise.all([...byTop.keys()].map(async (top) => {
-    byTop.set(top, await statusFor(exec, top));
-  }));
+  const committed = new Map(), next = new Map();
+  await Promise.all([
+    ...[...byTop.keys()].map(async (top) => { byTop.set(top, await statusFor(exec, top)); }),
+    ...[...topsOf].filter(([, tops]) => tops.size > 1).map(async ([common, tops]) => {
+      for (const [top, files] of await committedFor(exec, common, [...tops], next)) committed.set(top, files);
+    }),
+  ]);
+  history = next;
 
   return new Map([...desks].map(([address, { cwd }]) => {
     const { top, common } = byCwd.get(cwd) ?? { top: null, common: null };
-    return [address, { cwd, top, common, files: new Set(byTop.get(top)) }];
+    return [address, { cwd, top, common, files: new Set(byTop.get(top)), ...(committed.has(top) && { committed: committed.get(top) }) }];
   }));
 }
 
 // Two kinds of trouble, as Map(address -> { kind, others: [address], files: [path] }):
-//  "file":   two worktrees of the same repo both changed the same file, so one of them will have to merge.
+//  "file":   two worktrees of the same repo both changed the same file, committed or not, so one of them will have to merge.
 //  "folder": two agents are working in one and the same folder at once, so they will step on each other.
 export function clashes(snap, isWorking) {
   const out = new Map();
@@ -114,7 +162,8 @@ export function clashes(snap, isWorking) {
       if (A.top && B.top) {
         if (A.common !== B.common) continue;
         if (A.top === B.top) { if (isWorking(a) && isWorking(b)) note(a, b, "folder", [...A.files].filter((f) => B.files.has(f))); continue; }
-        const hit = [...A.files].filter((f) => B.files.has(f));
+        const theirs = new Set([...B.files, ...(B.committed?.get(A.top) ?? [])]);
+        const hit = [...new Set([...A.files, ...(A.committed?.get(B.top) ?? [])])].filter((f) => theirs.has(f));
         if (hit.length) note(a, b, "file", hit);
       } else if (!A.top && !B.top && A.cwd && A.cwd === B.cwd && isWorking(a) && isWorking(b)) note(a, b, "folder", []);
     }

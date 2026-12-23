@@ -1409,6 +1409,209 @@ async function testMusicBoxAutoNextToggleAndSearchPlay() {
   console.log("PASS: MusicBox Auto Next toggle, persistence sync, and single-track search playback verified");
 }
 
+async function testStatusBarMusicPollingThrottle() {
+  const statusSource = stripModuleSyntax(
+    readFileSync(new URL("../mods/company-status/main.js", import.meta.url), "utf8"),
+  ).replace(/^export default class /gm, "class ") + "\nWorkspaceStatus";
+
+  function createHarness(initialResponse) {
+    let now = 1_000_000;
+    let nextResponse = initialResponse;
+    let statusCalls = 0;
+    let notifyCount = 0;
+    const sharedValues = new Map();
+    const storage = new Map();
+    const timers = [];
+
+    const FakeDate = class extends Date {
+      constructor(...args) {
+        super(...(args.length ? args : [now]));
+      }
+      static now() {
+        return now;
+      }
+    };
+
+    const WorkspaceStatus = runModule(statusSource, {
+      Date: FakeDate,
+      View: class {},
+      trackPixelHqActive: () => {},
+      checking: () => false,
+      settings: () => ({}),
+      window: () => ({ platform: "linux" }),
+      appHome: () => "/home/test/.config/herdr-app",
+      readTextFile: async () => null,
+      writeTextFile: async () => {},
+      shared: (key) => sharedValues.get(key),
+      setShared: (key, value) => sharedValues.set(key, value),
+      localStorage: {
+        getItem: (key) => (storage.has(key) ? storage.get(key) : null),
+        setItem: (key, value) => storage.set(key, String(value)),
+      },
+      exec: async (_bin, args) => {
+        if (args[0] === "-c") return { code: 0, stdout: "PIXEL_HQ_PYTHON" };
+        const action = args[1];
+        if (action === "status") {
+          statusCalls += 1;
+          return { code: 0, stdout: JSON.stringify(nextResponse) };
+        }
+        if (action === "stop") {
+          nextResponse = { status: "idle", playing: false, title: "", url: "", autoNext: true };
+          return { code: 0, stdout: JSON.stringify(nextResponse) };
+        }
+        return { code: 0, stdout: JSON.stringify(nextResponse) };
+      },
+    });
+
+    const cx = {
+      spawn: (fn) => fn(cx),
+      bind_keys: () => {},
+      notify: () => { notifyCount += 1; },
+      timer: {
+        every: (ms, fn) => {
+          timers.push({ ms, fn, nextAt: now + ms });
+          return {};
+        },
+      },
+    };
+
+    const view = new WorkspaceStatus();
+    view.init({}, cx);
+
+    async function advance(ms) {
+      const target = now + ms;
+      while (true) {
+        let nextTimer = null;
+        for (const t of timers) {
+          if (t.nextAt <= target && (!nextTimer || t.nextAt < nextTimer.nextAt)) {
+            nextTimer = t;
+          }
+        }
+        if (!nextTimer) break;
+        now = nextTimer.nextAt;
+        nextTimer.nextAt += nextTimer.ms;
+        await nextTimer.fn(cx);
+      }
+      now = target;
+    }
+
+    return {
+      view,
+      cx,
+      sharedValues,
+      advance,
+      setResponse: (res) => { nextResponse = res; },
+      getStatusCalls: () => statusCalls,
+      getNotifyCount: () => notifyCount,
+    };
+  }
+
+  // 1. Idle startup: polls once at startup, then at most once per minute while idle.
+  const idle = createHarness({ status: "idle", playing: false, title: "", url: "", autoNext: true });
+  await idle.advance(3000);
+  assert.strictEqual(idle.getStatusCalls(), 1, "startup should check player status once");
+  assert.strictEqual(idle.sharedValues.get("pixel-hq.music")?.status, "idle");
+
+  await idle.advance(57000); // t = 60s (19 additional 3s ticks)
+  assert.strictEqual(idle.getStatusCalls(), 1, "idle status bar must not spawn python every 3s");
+
+  await idle.advance(3000); // t = 63s (60s since startup poll)
+  assert.strictEqual(idle.getStatusCalls(), 2, "idle status bar should re-check after 60s");
+
+  await idle.advance(60000); // t = 123s
+  assert.strictEqual(idle.getStatusCalls(), 3, "idle status bar should poll once per minute");
+
+  // 2. Starting a track in the MusicBox window updates shared state and immediately restores 3s polling.
+  await idle.advance(6000); // still well inside the 60s idle window
+  assert.strictEqual(idle.getStatusCalls(), 3);
+  idle.sharedValues.set("pixel-hq.music", { status: "buffering", playing: false, title: "Loading..." });
+  idle.setResponse({
+    status: "playing",
+    playing: true,
+    title: "Track 1",
+    url: "https://www.youtube.com/watch?v=track1",
+    pid: 101,
+    startTime: 1000,
+    autoNext: true,
+  });
+  await idle.advance(3000);
+  assert.strictEqual(idle.getStatusCalls(), 4, "buffering shared state should resume 3s polling immediately");
+  assert.strictEqual(idle.sharedValues.get("pixel-hq.music")?.title, "Track 1");
+  assert.strictEqual(idle.sharedValues.get("pixel-hq.music")?.playing, true);
+
+  // Playing keeps polling every 3s.
+  await idle.advance(9000);
+  assert.strictEqual(idle.getStatusCalls(), 7, "playing state should keep polling every 3s");
+
+  // 3. Auto Next: status poll picks up the next track promptly and stays at 3s cadence.
+  const notifiesBeforeAutoNext = idle.getNotifyCount();
+  idle.setResponse({
+    status: "playing",
+    playing: true,
+    title: "Track 2 (Auto Next)",
+    url: "https://www.youtube.com/watch?v=track2",
+    pid: 102,
+    startTime: 1200,
+    autoNext: true,
+  });
+  await idle.advance(3000);
+  assert.strictEqual(idle.getStatusCalls(), 8);
+  assert.strictEqual(idle.sharedValues.get("pixel-hq.music")?.title, "Track 2 (Auto Next)");
+  assert.ok(idle.getNotifyCount() > notifiesBeforeAutoNext, "Auto Next track change should notify status bar");
+
+  // 4. Paused state also keeps 3s polling.
+  idle.setResponse({
+    status: "paused",
+    playing: false,
+    title: "Track 2 (Auto Next)",
+    url: "https://www.youtube.com/watch?v=track2",
+    pid: 102,
+    startTime: 1200,
+    autoNext: true,
+  });
+  await idle.advance(3000);
+  assert.strictEqual(idle.getStatusCalls(), 9);
+  assert.strictEqual(idle.sharedValues.get("pixel-hq.music")?.status, "paused");
+  await idle.advance(6000);
+  assert.strictEqual(idle.getStatusCalls(), 11, "paused state should keep polling every 3s");
+
+  // 5. Stopping playback via status bar action returns to once-a-minute idle polling.
+  await idle.view.musicAction("stop", idle.cx);
+  assert.strictEqual(idle.sharedValues.get("pixel-hq.music")?.status, "idle");
+  await idle.advance(57000);
+  assert.strictEqual(idle.getStatusCalls(), 11, "stopped playback should back off to idle interval");
+  await idle.advance(3000);
+  assert.strictEqual(idle.getStatusCalls(), 12, "idle poll should fire after 60s");
+
+  // 6. Hiding MusicBox stops polling; unhiding re-checks on the next 3s tick.
+  idle.sharedValues.set("pixel-hq.musicbox.hidden", true);
+  await idle.advance(120000);
+  assert.strictEqual(idle.getStatusCalls(), 12, "hidden MusicBox should never poll");
+  idle.sharedValues.set("pixel-hq.musicbox.hidden", false);
+  await idle.advance(3000);
+  assert.strictEqual(idle.getStatusCalls(), 13, "unhiding MusicBox should check status promptly");
+
+  // 7. Startup when music kept playing across a Herdr restart detects playback on first check and stays at 3s.
+  const restarted = createHarness({
+    status: "playing",
+    playing: true,
+    title: "Still Playing",
+    url: "https://www.youtube.com/watch?v=still",
+    pid: 202,
+    startTime: 500,
+    autoNext: true,
+  });
+  await restarted.advance(3000);
+  assert.strictEqual(restarted.getStatusCalls(), 1);
+  assert.strictEqual(restarted.sharedValues.get("pixel-hq.music")?.playing, true);
+  assert.strictEqual(restarted.sharedValues.get("pixel-hq.music")?.title, "Still Playing");
+  assert.ok(restarted.getNotifyCount() >= 1);
+  await restarted.advance(6000);
+  assert.strictEqual(restarted.getStatusCalls(), 3, "restarted active playback should continue every 3s");
+
+  console.log("PASS: Status bar MusicBox polling throttles to 60s when idle and stays at 3s when active");
+}
+
 console.log("=== Running Music Timer & Progression Tests ===");
 testFormatTime();
 testTimerNoDoubleCountingAcrossTicks();
@@ -1425,3 +1628,4 @@ testMusicBoxSettingsSynchronization();
 await testMusicBoxSearchFlow();
 await testMusicBoxTelemetry();
 await testMusicBoxAutoNextToggleAndSearchPlay();
+await testStatusBarMusicPollingThrottle();

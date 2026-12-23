@@ -193,11 +193,19 @@ const chip = (el, t) => el.relative().h(24).pl(9).pr(11).pt(4).pb(6).items_cente
   .children(box(t.raised, t.chrome, t.surface)).font_family(MONO).font_bold().text_size(10).text_color(t.muted)
   .hover(s => s.text_color(t.foreground));
 
+const MUSIC_ACTIVE_POLL_MS = 3000;
+const MUSIC_IDLE_POLL_MS = 60000;
+
+function isMusicActive(music) {
+  return Boolean(music?.playing) || music?.status === "paused" || music?.status === "buffering";
+}
+
 export default class WorkspaceStatus extends View {
   init(_props, cx) {
     if (checking()) return;
     trackPixelHqActive(window()?.platform);
     this.polling = false;
+    this.lastMusicPollAt = null;
     cx.spawn(async (cx) => {
       await ensureMusicHotkey(cx);
     });
@@ -222,30 +230,48 @@ export default class WorkspaceStatus extends View {
       const music = shared("pixel-hq.music");
       if (music?.playing) cx.notify();
     });
-    cx.timer.every(3000, async (cx) => {
-      if (this.polling || isMusicBoxDisabled()) return;
-      const music = shared("pixel-hq.music");
-      this.polling = true;
-      try {
-        const res = await runPlayer(["status"], 25000);
-        if (res) {
-          if (
-            res.playing !== music?.playing ||
-            res.status !== music?.status ||
-            res.autoNext !== music?.autoNext ||
-            (res.title && res.title !== music?.title) ||
-            (res.url && res.url !== music?.url) ||
-            res.startTime !== music?.startTime ||
-            res.pid !== music?.pid
-          ) {
-            setShared("pixel-hq.music", res);
-            cx.notify();
-          }
-        }
-      } finally {
-        this.polling = false;
-      }
+    cx.timer.every(MUSIC_ACTIVE_POLL_MS, async (cx) => {
+      await this.pollMusicStatus(cx);
     });
+  }
+
+  async pollMusicStatus(cx) {
+    if (isMusicBoxDisabled()) {
+      this.lastMusicPollAt = null;
+      return;
+    }
+    if (this.polling) return;
+    const now = Date.now();
+    const music = shared("pixel-hq.music");
+    if (
+      this.lastMusicPollAt !== null &&
+      !isMusicActive(music) &&
+      now >= this.lastMusicPollAt &&
+      now - this.lastMusicPollAt < MUSIC_IDLE_POLL_MS
+    ) {
+      return;
+    }
+    this.polling = true;
+    this.lastMusicPollAt = now;
+    try {
+      const res = await runPlayer(["status"], 25000);
+      if (res) {
+        if (
+          res.playing !== music?.playing ||
+          res.status !== music?.status ||
+          res.autoNext !== music?.autoNext ||
+          (res.title && res.title !== music?.title) ||
+          (res.url && res.url !== music?.url) ||
+          res.startTime !== music?.startTime ||
+          res.pid !== music?.pid
+        ) {
+          setShared("pixel-hq.music", res);
+          cx.notify();
+        }
+      }
+    } finally {
+      this.polling = false;
+    }
   }
 
   async musicAction(action, cx) {
@@ -264,6 +290,7 @@ export default class WorkspaceStatus extends View {
     try {
       const res = await runPlayer([action], 35000);
       if (res) {
+        this.lastMusicPollAt = Date.now();
         setShared("pixel-hq.music", res);
         if (cx) cx.notify();
       }

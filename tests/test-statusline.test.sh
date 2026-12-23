@@ -57,18 +57,24 @@ test_case() {
     return
   fi
 
-  # Sleep briefly to ensure async background hc label command completed
-  sleep 0.1
-
-  local labels=""
-  [ -f "$MOCK_LOG" ] && labels=$(cat "$MOCK_LOG")
-
-  if [ -n "$expected_label_regex" ] && ! echo "$labels" | grep -qE "$expected_label_regex"; then
-    echo "FAIL: $name - Label mismatch"
-    echo "  Expected label regex: $expected_label_regex"
-    echo "  Actual labels:        $labels"
-    FAILURES=$((FAILURES + 1))
-    return
+  if [ -n "$expected_label_regex" ]; then
+    local labels=""
+    local deadline=$((SECONDS + 3))
+    while true; do
+      labels=""
+      [ -f "$MOCK_LOG" ] && labels=$(cat "$MOCK_LOG")
+      if echo "$labels" | grep -qE "$expected_label_regex"; then
+        break
+      fi
+      if [ "$SECONDS" -ge "$deadline" ]; then
+        echo "FAIL: $name - Label mismatch"
+        echo "  Expected label regex: $expected_label_regex"
+        echo "  Actual labels:        $labels"
+        FAILURES=$((FAILURES + 1))
+        return
+      fi
+      sleep 0.05
+    done
   fi
 
   echo "PASS: $name"

@@ -161,6 +161,8 @@ Khi có Python 3, mục **All sessions** ở thanh bên hiển thị các phiên
 
 Các phiên con đã liên kết trong Claude Desktop nằm ngay dưới phiên cha. Dùng mũi tên bên cạnh phiên cha để mở hoặc thu gọn danh sách. Bấm vào tiêu đề **All sessions** để thu gọn cả mục và nhường chỗ cho văn phòng; lựa chọn này được ghi nhớ. Bấm vào một phiên để chuyển đến tab Herdr đang mở hoặc tiếp tục hội thoại trong thư mục làm việc ban đầu.
 
+Pixel HQ thêm một hook `SessionStart` có tên riêng vào tệp cấu hình JSON hiện có của Gemini CLI và giữ nguyên các thiết lập cũng như các hook khác. Hook này ghi lại ID phiên của terminal Herdr để bạn có thể chuyển đến đúng tab Gemini theo tên ngay cả khi tab đó đang rảnh. Hãy khởi động lại Gemini một lần để nạp hook. Nếu không xác định được phiên Gemini nào đang mở trong cùng thư mục, Pixel HQ sẽ không mở lại phiên đã lưu để tránh tạo phiên trùng. Các cuộc hội thoại Gemini được lưu khi dùng Seatbelt trên macOS cũng có trong danh sách và vẫn dùng Seatbelt khi bạn tiếp tục.
+
 ## Làm việc nhóm không giẫm chân nhau
 
 - **Mỗi tầng một văn phòng.** Mỗi space là một văn phòng riêng: các bàn chỉ hiện agent của space bạn đang xem (các tầng khác có thẻ riêng).

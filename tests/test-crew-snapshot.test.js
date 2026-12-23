@@ -4,7 +4,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
-import { clashes, snapshot } from "../mods/company-agents/crew.js";
+import { clashes, hire, snapshot } from "../mods/company-agents/crew.js";
 
 const desks = (...cwds) => cwds.map((cwd, i) => ({ address: `t${i + 1}`, cwd }));
 const ok = (stdout) => ({ code: 0, stdout });
@@ -204,5 +204,59 @@ test("real Git reports Unicode edits and only the new name for a rename", async 
     assert.deepEqual([...clash.files].sort(), expected);
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+// A repo at /srv/app without the ticket's branch; every other folder is outside Git.
+const hireGit = (bin, args, { cwd }) => {
+  if (bin === "sh") return ok("app\n");
+  if (cwd !== "/srv/app" || args.includes("--verify")) return { code: 128, stdout: "", stderr: "" };
+  return ok(args.includes("--show-toplevel") ? "/srv/app\n" : "");
+};
+
+test("hiring runs every command on the space's machine", async () => {
+  for (const machine of ["vps", null, undefined]) {
+    const calls = [];
+    const exec = async (bin, args, opts) => { calls.push([bin, args, opts]); return hireGit(bin, args, opts); };
+    const hired = await hire(exec, { ticket: "fix/1", repo: "/srv/app", machine });
+    assert.deepEqual(hired, { path: "/srv/.worktrees/app-fix-1", branch: "fix/1", reused: false });
+    assert.deepEqual(calls.map(([bin, args]) => [bin, args[0], args[1]]), [
+      ["git", "rev-parse", "--show-toplevel"],
+      ["git", "worktree", "list"],
+      ["git", "rev-parse", "--verify"],
+      ["git", "worktree", "add"],
+    ]);
+    await assert.rejects(hire(exec, { ticket: "fix/1", repo: "/srv", machine }), /Repos inside it: app/);
+    assert.equal(calls.at(-1)[0], "sh");
+    for (const [, , opts] of calls) {
+      assert.equal(opts.on, machine ?? undefined);
+      assert.ok(opts.cwd && opts.timeout);
+    }
+  }
+});
+
+test("the hire form keeps the space it was opened in", async () => {
+  const source = fs.readFileSync(new URL("../mods/company-agents/hire.js", import.meta.url), "utf8")
+    .replace(/^import .*$/gm, "").replaceAll("export ", "");
+  const input = () => ({ text: "", value() { return this.text; }, set_value(v) { this.text = v; } });
+  for (const [from, to] of [["vps/s1", "s2"], ["s2", "vps/s1"]]) {
+    const all = [{ id: "vps/s1", machine: "vps", folder: "/srv/app" }, { id: "s2", machine: null, folder: "/srv/app" }];
+    const show = (id) => { for (const s of all) s.active = s.id === id; };
+    const calls = [], tabs = [];
+    const exec = async (bin, args, opts) => { calls.push(opts.on ?? null); return hireGit(bin, args, opts); };
+    const { openHire, doHire } = new Function("panes", "spaces", "run", "exec", "hire", `${source}\nreturn { openHire, doHire };`)(
+      () => [], () => all.map((s) => ({ ...s })), (name, args) => tabs.push([name, args]), exec, hire);
+    const self = { hiring: { open: false, program: "claude" }, repoInput: input(), ticketInput: input() };
+    const cx = { notify() {} };
+
+    show(from);
+    openHire(self, cx);
+    self.ticketInput.set_value("fix-1");
+    show(to);
+    await doHire(self, cx);
+
+    assert.equal(self.hiring.error, "");
+    assert.deepEqual(new Set(calls), new Set([from === "s2" ? null : "vps"]));
+    assert.deepEqual(tabs, [["tab.new", { name: "fix-1", folder: "/srv/.worktrees/app-fix-1", argv: ["claude"], space: from }]]);
   }
 });

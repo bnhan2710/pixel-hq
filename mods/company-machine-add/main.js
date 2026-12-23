@@ -297,6 +297,7 @@ export default class MachineAdd extends View {
   render() {
     const t = theme();
     const hosts = this.hosts ?? [];
+    const open = hosts.filter(h => !this.isAdded(h.alias));
     return div().relative().w_full().children(box("#45475a", "#181825", "#11111b")).child(v_flex()
       .relative()
       .id("machine-add")
@@ -315,7 +316,7 @@ export default class MachineAdd extends View {
           .text_color(t.muted)
           .child("A VPS, a Mac mini, a box at home: Herdr reaches it over ssh, and agents there keep running while your laptop sleeps."),
       )
-      .child(div().pt(16).pb(6).text_size(11.5).font_medium().text_color(t.dim).child(hosts.length ? "From your ssh config" : "Your ssh config lists no hosts"))
+      .child(div().pt(16).pb(6).text_size(11.5).font_medium().text_color(t.dim).child(this.hosts !== null && !hosts.length ? "Your ssh config lists no hosts" : "From your ssh config"))
       .child(
         v_flex()
           .id("ma-hosts")
@@ -326,7 +327,9 @@ export default class MachineAdd extends View {
           .children(
             this.hosts === null
               ? [div().px(10).py(8).text_size(12.5).text_color(t.dim).child("Reading ~/.ssh/config…")]
-              : hosts.filter(h => !this.isAdded(h.alias)).map((h) => this.row(t, h.alias, h.alias, [h.user, h.hostname].filter(Boolean).join("@") || (h.aliases.length ? `also ${h.aliases.join(", ")}` : ""))),
+              : open.length
+                ? open.map((h) => this.row(t, h.alias, h.alias, [h.user, h.hostname].filter(Boolean).join("@") || (h.aliases.length ? `also ${h.aliases.join(", ")}` : "")))
+                : hosts.length ? [div().px(10).py(8).text_size(12.5).text_color(t.dim).child("All hosts from your ssh config are added")] : [],
           ),
       )
       .when(this.added.length > 0, el => el.child(v_flex().id("ma-added").max_h(280).min_h(0).overflow_y_scroll()

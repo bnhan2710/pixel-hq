@@ -113,7 +113,7 @@ function makeHarness(initial = {}) {
     image: element,
     v_flex: element,
     h_flex: element,
-    InputState: { new: () => ({ on() {}, value: () => "", set_value() {} }) },
+    InputState: { new: () => ({ events: {}, on(name, fn) { this.events[name] = fn; }, value: () => "", set_value() {} }) },
     Input: { new: element },
     TextView: { markdown: element },
     agents: () => state.agents,
@@ -339,6 +339,45 @@ test("office farm view gives kept sub-agents their own desk and makes interns an
   const bell = byId(tree, "ag-needs-you");
   assert.ok(bell, "Bell should appear when background sub-agents are blocked/error");
   assert.ok(texts(bell).includes("2"));
+});
+
+test("Find staff matches custom desk names and focuses the result on Enter", () => {
+  const { state, Agents } = makeHarness({
+    agents: [
+      { address: "t1", pane: "p1", space: "sp1", space_name: "alpha", tab: "tab1", status: "working", seq: 1, program: { key: "claude", name: "Claude Code" } },
+      { address: "t2", pane: "p2", space: "sp1", space_name: "alpha", tab: "tab2", status: "idle", seq: 2, program: { key: "codex", name: "Codex" } },
+    ],
+    panes: [
+      { pane: "p1", terminal: "t1", tab: "tab1", title: "main" },
+      { pane: "p2", terminal: "t2", tab: "tab2", title: "Terminal B" },
+    ],
+    shared: { "pixel-hq.names": { p1: { name: "Ares Lab", role: "Research Lead" } } },
+    props: {},
+  });
+  const cx = { notify() {}, spawn() {}, timer: { every() {} } };
+  const view = new Agents();
+  view.init({}, cx);
+  view.size = { width: 420, height: 640 };
+
+  function search(query, total, pane) {
+    view.query = query;
+    const tree = view.render(cx);
+    assert.ok(texts(byId(tree, "staff-search")).includes(`${total}/2`), `unexpected result count for ${query}`);
+    const start = state.calls.length;
+    view.searchInput.events.submit();
+    assert.deepEqual(state.calls.slice(start), pane ? [{ name: "pane.focus", args: { pane } }] : []);
+    return tree;
+  }
+
+  const tree = search(" aReS  lab ", 1, "p1");
+  assert.ok(texts(byId(tree, "pet-t1")).some((text) => text.includes("Ares Lab")));
+  search("ares busy", 1, "p1");
+  search("ares codex", 0, null);
+  search("research lead", 1, "p1");
+  search("alpha codex", 1, "p2");
+  state.shared["pixel-hq.names"].p1.name = "Orion";
+  search("ares", 0, null);
+  search("orion", 1, "p1");
 });
 
 test("workloadView renders indented clickable sub-agent rows with peek and Keep actions", () => {

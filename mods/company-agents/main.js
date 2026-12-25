@@ -78,9 +78,13 @@ export default class Agents extends View {
     this.query = "";
     this.typing = false;
     this.firstHit = null;
+    this.codeHit = null;
     this.searchInput = InputState.new({ placeholder: "Find staff" });
     this.searchInput.on("change", (_e, cx) => { this.query = this.searchInput.value(); cx.notify(); });
-    this.searchInput.on("submit", () => { if (this.firstHit) run("pane.focus", { pane: this.firstHit }); });
+    this.searchInput.on("submit", () => {
+      if (this.codeHit) run(this.codeHit.agent ? "agent.focus" : "pane.focus", { terminal: this.codeHit.terminal });
+      else if (this.firstHit) run("pane.focus", { pane: this.firstHit });
+    });
     this.searchInput.on("focus", (_e, cx) => { this.typing = true; cx.notify(); });
     this.searchInput.on("blur", (_e, cx) => { this.typing = false; cx.notify(); });
     // Hiring: a new staff member gets their own git worktree and branch, named after the ticket.
@@ -1010,13 +1014,22 @@ export default class Agents extends View {
     const ROLES = (a) => ((shared("pixel-hq.names") ?? {})[a.pane]?.role ?? agentOf(a.program?.key)?.role ?? "").toLowerCase();
     const STATE = { working: "typing working busy", idle: "idle break coffee snooze urge sleeping", done: "shipped done finished", blocked: "needs you blocked waiting" };
     const q = this.query.trim().toLowerCase();
-    const hitOf = (a) => !q || q.split(/\s+/).every((w) => [deskName(a), detail.get(a.address), a.space_name, label(a), a.program?.name, ROLES(a), STATE[a.status]].join(" ").toLowerCase().includes(w));
+    const hitOf = (a) => !q || q.split(/\s+/).every((w) => [deskName(a), detail.get(a.address), a.space_name, label(a), a.program?.name, ROLES(a), STATE[a.status], a.address].join(" ").toLowerCase().includes(w));
     const hits = list.filter(hitOf);
     this.firstHit = q ? hits[0]?.pane ?? null : null;
+    // A whole terminal code (`t1nq`) wins over text matches, and Enter reaches it on any floor, plain shells included.
+    const codeAgent = q ? everyone.find((a) => a.address.toLowerCase() === q) : null;
+    const codePane = q ? panes().find((p) => String(p.terminal ?? "").toLowerCase() === q) : null;
+    this.codeHit = codeAgent || codePane ? {
+      terminal: codeAgent?.address ?? codePane.terminal,
+      agent: Boolean(codeAgent),
+      where: codeAgent?.space_name ?? spaces().find((s) => (s.tabs ?? []).some((x) => x.id === codePane.tab))?.name ?? "",
+    } : null;
     const breakers = list.filter((x) => x.status === "idle" && !x.focused && this.waitOf(x.address, x.status, now) < IDLE_SNOOZE).map((x) => x.address);
     this.breakerList = breakers;
     const stable = list.map((x) => x.address).sort((x, y) => x.localeCompare(y, undefined, { numeric: true }));
-    const seated = list.slice(0, pick.cols * pick.rows);
+    // While searching, matches get a seat first, so none of them stays behind "+N more".
+    const seated = (q ? [...hits, ...list.filter((a) => !hitOf(a))] : list).slice(0, pick.cols * pick.rows);
     const shownSet = new Set(seated.map((x) => x.address));
     const order = stable.filter((x) => shownSet.has(x));
     // macOS desktop grid: a fixed cols x rows grid of cells, one desk per cell. A dragged desk moves freely and lands in the
@@ -1474,7 +1487,7 @@ export default class Agents extends View {
           .child(div().flex_1().min_w(0).h_full().flex().items_center().cursor_text().on_mouse_down("left", (_e, cx) => cx.stop_propagation())
             .child(Input.new(this.searchInput).h_full().text_size(12).font_family(mono).text_color(t.foreground)))
           .when(Boolean(q), (e2) => e2
-            .child(div().flex_none().text_size(10.5).font_family(mono).text_color(t.dim).child(`${hits.length}/${list.length}`))
+            .child(div().flex_none().text_size(10.5).font_family(mono).text_color(t.dim).max_w(130).truncate().child(this.codeHit ? `↵ ${this.codeHit.where || this.codeHit.terminal}` : `${hits.length}/${list.length}`))
             .child(div().id("staff-clear").flex_none().px(4).text_size(14).font_family(mono).text_color(t.dim).cursor_pointer().hover((s) => s.text_color(t.foreground))
               .on_click((_e, cx) => { this.searchInput.set_value(""); this.query = ""; cx.notify(); }).child("×"))))))
       .child(collapsed ? v_flex().id("ag-list").flex_1().min_h(0).px(0).overflow_y_scrollbar().mode("always").children(rows) : farm)

@@ -380,6 +380,54 @@ test("Find staff matches custom desk names and focuses the result on Enter", () 
   search("orion", 1, "p1");
 });
 
+test("Find staff finds terminals by code, on any floor, and seats matches first", () => {
+  const agent = (n, space) => ({ address: `t1a${n}`, pane: `p${n}`, space, space_name: space === "sp1" ? "alpha" : "beta", tab: `tab${n}`, status: "idle", seq: n, program: { key: "claude", name: "Claude Code" } });
+  const alpha = Array.from({ length: 40 }, (_, i) => agent(i + 10, "sp1"));
+  const agents = [...alpha, agent(90, "sp2")];
+  const { state, Agents } = makeHarness({
+    agents,
+    panes: [...agents.map((a) => ({ pane: a.pane, terminal: a.address, tab: a.tab, title: "work" })), { pane: "p99", terminal: "t1zz", tab: "tab99", title: "zsh" }],
+    spaces: [
+      { id: "sp1", name: "alpha", active: true, machine: null, tabs: alpha.map((a) => ({ id: a.tab, name: "work", named: true })) },
+      { id: "sp2", name: "beta", active: false, machine: null, tabs: [{ id: "tab90", name: "work", named: true }, { id: "tab99", name: "shell", named: true }] },
+    ],
+    props: {},
+  });
+  const cx = { notify() {}, spawn() {}, timer: { every() {} } };
+  const view = new Agents();
+  view.init({}, cx);
+  view.size = { width: 420, height: 320 };
+
+  function search(query, badge, call) {
+    view.query = query;
+    const tree = view.render(cx);
+    assert.ok(texts(byId(tree, "staff-search")).includes(badge), `expected ${badge} for ${query}`);
+    const start = state.calls.length;
+    view.searchInput.events.submit();
+    assert.deepEqual(state.calls.slice(start), call ? [call] : []);
+    return tree;
+  }
+
+  // An agent without a desk gets one when a search finds it.
+  const full = view.render(cx);
+  const unseated = alpha.find((a) => !byId(full, `pet-${a.address}`))?.address;
+  assert.ok(unseated, "the office should be too small for everyone");
+  assert.ok(byId(search(unseated.toUpperCase(), "↵ alpha", { name: "agent.focus", args: { terminal: unseated } }), `pet-${unseated}`));
+  // Part of a code is an ordinary search of this floor.
+  search("t1a4", "10/40", { name: "pane.focus", args: { pane: "p49" } });
+  // A whole code reaches another floor, and a shell that has no desk.
+  search("t1a90", "↵ beta", { name: "agent.focus", args: { terminal: "t1a90" } });
+  search("t1zz", "↵ beta", { name: "pane.focus", args: { terminal: "t1zz" } });
+  // No such code; and clearing the query forgets the last one.
+  search("t1zx", "0/40", null);
+  search("t1zz", "↵ beta", { name: "pane.focus", args: { terminal: "t1zz" } });
+  view.query = "";
+  view.render(cx);
+  const start = state.calls.length;
+  view.searchInput.events.submit();
+  assert.equal(state.calls.length, start);
+});
+
 test("workloadView renders indented clickable sub-agent rows with peek and Keep actions", () => {
   const { state, dialogs } = makeHarness({
     agents: [

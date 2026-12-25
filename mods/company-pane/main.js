@@ -145,7 +145,9 @@ export default class CompanyPane extends View {
       ? div().id(`pe-${pane}-${field}`).flex_none().w(width).h(22).px(6).flex().items_center().relative()
           .children(notch(t.chrome, [0, 0, 0, 0]))
           .child(div().absolute().left(0).right(0).top(0).bottom(0).border_1().border_color(t.accent))
-          .on_mouse_down("left", (_e, cx) => cx.stop_propagation()).child(Input.new(this.input).h_full().font_family(MONO).text_size(11.5).text_color(t.foreground))
+          .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
+          .on_key_down((e, cx) => { if (e.key === "escape") { this.editing = null; cx.stop_propagation(); cx.notify(); } })
+          .child(Input.new(this.input).h_full().font_family(MONO).text_size(11.5).text_color(t.foreground))
       : el.cursor_text().hover((s) => s.bg(t.hover)).tooltip("Click to rename")
           .on_click((_e, cx) => { cx.stop_propagation(); this.start(field, pane, field === "role" ? (custom.role ?? ROLE(p)) : title, cx); });
     return h_flex()

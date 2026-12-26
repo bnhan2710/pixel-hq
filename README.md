@@ -204,6 +204,10 @@ Pixel HQ checks public GitHub Releases at startup and every six hours. Publishin
 - `RECIPE.md` is the brief this layout was built from. Hand it to your agent to rebuild or remix it.
 - Drawings live in `mods/company-agents/duck.js` (the pets) and `scene.js` (the room).
 
+## Contributing
+
+See [CONTRIBUTING.md](CONTRIBUTING.md) for how to run your copy, test a change and open a pull request.
+
 ## Credits and license
 
 MIT, see [LICENSE](LICENSE). Built on the **Pond Agents** mod by SimonBystromTableCheck (MIT) and Herdr's shipped mods and layouts (Apache-2.0).

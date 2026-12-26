@@ -188,6 +188,10 @@ Pixel HQ kiểm tra các bản phát hành công khai trên GitHub lúc khởi �
 - `RECIPE.md` là bản brief dùng để dựng layout này. Đưa nó cho agent của bạn để dựng lại hoặc remix.
 - Phần vẽ nằm ở `mods/company-agents/duck.js` (thú cưng) và `scene.js` (căn phòng).
 
+## Đóng góp
+
+Xem [CONTRIBUTING.md](CONTRIBUTING.md) (tiếng Anh) để biết cách chạy bản của bạn, test thay đổi và mở pull request.
+
 ## Ghi công và giấy phép
 
 MIT, xem [LICENSE](LICENSE). Xây dựng dựa trên mod **Pond Agents** của SimonBystromTableCheck (MIT) cùng các mod và layout đi kèm Herdr (Apache-2.0).

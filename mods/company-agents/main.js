@@ -10,6 +10,9 @@ import { scene, sceneLayout, yHorizon } from "./scene.js";
 import { Editor } from "./editor.js";
 import { checkPixelHqUpdate, executePixelHqUpdate, getPixelHqChangelog, readInstalledRelease, restorePixelHqUpdate } from "./updater.js";
 import { snapshot, clashes, hire, agentTaskArgv } from "./crew.js";
+
+// How often the desks on another machine are re-read. Each pass runs git over ssh, so this is slower than the local scan.
+const REMOTE_SCAN_MS = 60000;
 import { openFigures, find, box, narrow, toggleSidebar, leadPanes, title, RANK, kidStatus, sortOf, SECTION, SECTION_STATUS, activityAll, blockedSubAgents, dayKey, freshDay, duration, modelOf, vitalsTip, vitalsBars, progOf, CODEX_VITALS_PY, agyTranscriptVitals } from "./helpers.js";
 import { setupOpenCode, setupOpenCodeHp, setupHermes, announceHermes, setupClaude, setupAntigravity, setupCodex } from "./integrations.js";
 import { openHire, doHire } from "./hire.js";
@@ -383,16 +386,42 @@ export default class Agents extends View {
     if (this.scanning) return;
     this.scanning = true;
     try {
-      const remote = new Set(spaces().filter((x) => x.machine).map((x) => x.id));
+      const machineOf = new Map(spaces().filter((s) => s.machine).map((s) => [s.id, s.machine]));
       const paneBy = new Map(panes().map((p) => [p.pane, p]));
-      const ags = agents().filter((a) => !remote.has(a.space));
-      const snap = await snapshot(exec, ags.map((a) => ({ address: a.address, cwd: paneBy.get(a.pane)?.cwd })).filter((i) => i.cwd));
-      const status = new Map(ags.map((a) => [a.address, a.status]));
-      const next = clashes(snap, (addr) => status.get(addr) === "working");
-      const sig = JSON.stringify([...next].map(([k, v]) => [k, v.kind, v.others, v.files]));
-      if (sig !== this.clashSig) { this.clashSig = sig; this.clash = next; cx.notify(); }
+      const items = agents()
+        .map((a) => ({ address: a.address, cwd: paneBy.get(a.pane)?.cwd, machine: machineOf.get(a.space) }))
+        .filter((i) => i.cwd);
+      this.statusOf = new Map(agents().map((a) => [a.address, a.status]));
+
+      // Desks here are re-read every pass; a machine over ssh is asked every REMOTE_SCAN_MS, on its own,
+      // so a slow or offline one neither delays the local answer nor clears the warnings it already had.
+      const local = items.filter((i) => !i.machine);
+      const localSnap = await snapshot(exec, local);
+      const keep = new Set(local.map((i) => i.address));
+      this.desks = new Map([...(this.desks ?? [])].filter(([address, desk]) => desk.machine || keep.has(address)));
+      for (const [address, desk] of localSnap) this.desks.set(address, desk);
+      this.publishClashes(cx);
+
+      const now = Date.now();
+      this.remoteAt = this.remoteAt ?? new Map();
+      for (const machine of new Set(items.filter((i) => i.machine).map((i) => i.machine))) {
+        if (now - (this.remoteAt.get(machine) ?? 0) < REMOTE_SCAN_MS) continue;
+        this.remoteAt.set(machine, now);
+        const list = items.filter((i) => i.machine === machine);
+        snapshot(exec, list).then((part) => {
+          for (const [address, desk] of this.desks) if (desk.machine === machine && !part.has(address)) this.desks.delete(address);
+          for (const [address, desk] of part) this.desks.set(address, desk);
+          this.publishClashes(cx);
+        }).catch(() => { /* offline or slow: keep this machine's last answer */ });
+      }
     } catch { /* git missing or a folder vanished: keep the last answer */ }
     this.scanning = false;
+  }
+
+  publishClashes(cx) {
+    const next = clashes(this.desks, (addr) => this.statusOf?.get(addr) === "working");
+    const sig = JSON.stringify([...next].map(([k, v]) => [k, v.kind, v.others, v.files]));
+    if (sig !== this.clashSig) { this.clashSig = sig; this.clash = next; cx.notify(); }
   }
 
   async scanCodex(cx) {
@@ -816,6 +845,7 @@ export default class Agents extends View {
     }));
     const label = (a) => labels.get(a.address);
     const detail = new Map(list.map(a => [a.address, /^\d+$/.test(label(a)) ? null : label(a)]));
+    const deskName = (a) => (shared("pixel-hq.names") ?? {})[a.pane]?.name;
     const seen = {};
     for (const a of list) { const k = `${a.space_name}\u0000${detail.get(a.address) ?? ""}`; seen[k] = (seen[k] ?? 0) + 1; }
     for (const a of list) {
@@ -892,7 +922,7 @@ export default class Agents extends View {
       // Under a space header the space goes without saying; an automatic tab number says nothing.
       // Without a space header above (priority, pinned) the row names its space.
       const full = byPriority || isPinned;
-      const name = (shared("pixel-hq.names") ?? {})[a.pane]?.name ?? (full ? a.space_name || label(a) : more ?? (/^\d+$/.test(label(a)) ? a.program?.name || label(a) : label(a)));
+      const name = deskName(a) ?? (full ? a.space_name || label(a) : more ?? (/^\d+$/.test(label(a)) ? a.program?.name || label(a) : label(a)));
       return h_flex()
         .id(`ag-${a.address}`)
         .pl(4)
@@ -1009,7 +1039,7 @@ export default class Agents extends View {
     const ROLES = (a) => ((shared("pixel-hq.names") ?? {})[a.pane]?.role ?? agentOf(a.program?.key)?.role ?? "").toLowerCase();
     const STATE = { working: "typing working busy", idle: "idle break coffee snooze urge sleeping", done: "shipped done finished", blocked: "needs you blocked waiting" };
     const q = this.query.trim().toLowerCase();
-    const hitOf = (a) => !q || q.split(/\s+/).every((w) => [detail.get(a.address), a.space_name, label(a), a.program?.name, ROLES(a), STATE[a.status]].join(" ").toLowerCase().includes(w));
+    const hitOf = (a) => !q || q.split(/\s+/).every((w) => [deskName(a), detail.get(a.address), a.space_name, label(a), a.program?.name, ROLES(a), STATE[a.status]].join(" ").toLowerCase().includes(w));
     const hits = list.filter(hitOf);
     this.firstHit = q ? hits[0]?.pane ?? null : null;
     const breakers = list.filter((x) => x.status === "idle" && !x.focused && this.waitOf(x.address, x.status, now) < IDLE_SNOOZE).map((x) => x.address);
@@ -1065,7 +1095,7 @@ export default class Agents extends View {
       const pace = 1 + Math.min(1, 0.25 * (act.interns.length + act.jobs));
       const modelTxt = ctx ? modelOf(ctx) : "";
       const more = detail.get(a.address);
-      const text = (shared("pixel-hq.names") ?? {})[a.pane]?.name ?? more ?? a.space_name ?? label(a);
+      const text = deskName(a) ?? more ?? a.space_name ?? label(a);
       // The desk's branch (its own worktree, ideally) and whether another desk is about to step on it.
       const branch = paneBy.get(a.pane)?.branch ?? null;
       const cl = this.clash.get(a.address) ?? null;
@@ -1502,17 +1532,3 @@ export default class Agents extends View {
       );
   }
 }
-
-// reloaded
-// r
-// r
-// r
-// r
-// r
-// r
-// r
-// r
-// r
-// r
-// r
-// r

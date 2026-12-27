@@ -4,13 +4,14 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
-import { clashes, snapshot } from "../mods/company-agents/crew.js";
+import { clashes, hire, snapshot } from "../mods/company-agents/crew.js";
 
 const desks = (...cwds) => cwds.map((cwd, i) => ({ address: `t${i + 1}`, cwd }));
 const ok = (stdout) => ({ code: 0, stdout });
 const gitCall = (cwd, ...args) => ["git", args, { cwd, timeout: 8000 }];
 const probe = (cwd) => gitCall(cwd, "rev-parse", "--show-toplevel", "--path-format=absolute", "--git-common-dir");
-const status = (cwd) => gitCall(cwd, "--no-optional-locks", "status", "--porcelain=v1");
+const heads = (common) => gitCall(common, "worktree", "list", "--porcelain");
+const status = (cwd) => gitCall(cwd, "--no-optional-locks", "status", "--porcelain=v1", "-z");
 
 async function scan(items, git) {
   const calls = [];
@@ -30,9 +31,9 @@ test("separate repos need one probe per cwd and no status", async () => {
 
 test("two subfolders share one status and independent file sets", async () => {
   const { calls, snap } = await scan(desks("/repo/a", "/repo/b"), (_, args) =>
-    ok(args[0] === "rev-parse" ? "/repo\r\n/repo/.git\r\n" : ' M "a file.js"\r\nR  old.js -> new.js\r\n'));
+    ok(args[0] === "rev-parse" ? "/repo\r\n/repo/.git\r\n" : ' M a file.js\0R  new.js\0old.js\0C  copy.js\0source.js\0'));
   assert.deepEqual(calls, [probe("/repo/a"), probe("/repo/b"), status("/repo")]);
-  const files = ["a file.js", "new.js"];
+  const files = ["a file.js", "new.js", "copy.js"];
   assert.deepEqual(clashes(snap, () => true).get("t1"), { kind: "folder", others: ["t2"], files });
   snap.get("t1").files.clear();
   assert.deepEqual(snap.get("t2").files, new Set(files));
@@ -40,8 +41,8 @@ test("two subfolders share one status and independent file sets", async () => {
 
 test("two worktrees check status separately and flag only overlapping files", async () => {
   const { calls, snap } = await scan(desks("/repo", "/repo-wt"), (cwd, args) =>
-    ok(args[0] === "rev-parse" ? `${cwd}\n/repo/.git\n` : ` M shared.js\n?? ${cwd.slice(1)}.js\n`));
-  assert.deepEqual(calls, [probe("/repo"), probe("/repo-wt"), status("/repo"), status("/repo-wt")]);
+    ok(args[0] === "rev-parse" ? `${cwd}\n/repo/.git\n` : ` M shared.js\0?? ${cwd.slice(1)}.js\0`));
+  assert.deepEqual(calls, [probe("/repo"), probe("/repo-wt"), status("/repo"), status("/repo-wt"), heads("/repo/.git")]);
   assert.deepEqual(clashes(snap, () => false).get("t1"), { kind: "file", others: ["t2"], files: ["shared.js"] });
 });
 
@@ -49,11 +50,11 @@ test("Git without --no-optional-locks retries status once per worktree", async (
   const { calls, snap } = await scan(desks("/repo", "/repo-wt"), (cwd, args) => {
     if (args[0] === "rev-parse") return ok(cwd + "\n/repo/.git\n");
     if (args[0] === "--no-optional-locks") return { code: 129, stderr: "unknown option: --no-optional-locks" };
-    return ok(" M shared.js\n");
+    return ok(" M shared.js\0");
   });
   for (const cwd of ["/repo", "/repo-wt"]) {
     assert.deepEqual(calls.filter(([, , opts]) => opts.cwd === cwd), [
-      probe(cwd), status(cwd), gitCall(cwd, "status", "--porcelain=v1"),
+      probe(cwd), status(cwd), gitCall(cwd, "status", "--porcelain=v1", "-z"),
     ]);
   }
   assert.deepEqual(clashes(snap, () => true).get("t1"), { kind: "file", others: ["t2"], files: ["shared.js"] });
@@ -61,14 +62,14 @@ test("Git without --no-optional-locks retries status once per worktree", async (
 
 test("other status failures stay local and never trigger a retry", async () => {
   for (const fail of [
-    () => ({ code: 128, stderr: "failed with --no-optional-locks", stdout: " M ignored.js\n" }),
+    () => ({ code: 128, stderr: "failed with --no-optional-locks", stdout: " M ignored.js\0" }),
     () => ({ code: 129, stderr: "unknown option: --porcelain" }),
     () => Promise.reject(new Error("timeout")),
     () => { throw new Error("spawn failed"); },
   ]) {
     const { calls, snap } = await scan(desks("/bad", "/bad", "/repo", "/repo-wt"), (cwd, args) => {
       if (args[0] === "rev-parse") return ok(cwd + "\n" + (cwd === "/bad" ? "/bad" : "/repo") + "/.git\n");
-      return cwd === "/bad" ? fail() : ok(" M shared.js\n");
+      return cwd === "/bad" ? fail() : ok(" M shared.js\0");
     });
     assert.deepEqual(calls.filter(([, args]) => args.includes("status")), [
       status("/bad"), status("/repo"), status("/repo-wt"),
@@ -111,7 +112,7 @@ test("older Git resolves the main repo's relative common dir from its root", asy
     ok("/repo\n--path-format=absolute\n.git\n"),
   ]) {
     const { calls, snap } = await scan(desks("/repo/sub", "/repo-wt"), (cwd, args) => {
-      if (args[0] !== "rev-parse") return ok(" M shared.js\n");
+      if (args[0] !== "rev-parse") return ok(" M shared.js\0");
       if (args.includes("--path-format=absolute")) return failure;
       if (args[1] === "--show-toplevel") return ok(cwd === "/repo/sub" ? "/repo\n" : "/repo-wt\n");
       return ok(cwd === "/repo" ? ".git\n" : "/repo/.git\n");
@@ -152,7 +153,7 @@ test("separate probes preserve path characters and use the worktree's separators
   }
 });
 
-test("real Git skips a lone repo and detects a shared edit across worktrees", async () => {
+test("real Git reports Unicode edits and only the new name for a rename", async () => {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "pixel-hq-crew-"));
   try {
     const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !/^GIT_/i.test(key)));
@@ -176,6 +177,14 @@ test("real Git skips a lone repo and detects a shared edit across worktrees", as
     fs.writeFileSync(`${admin}/commondir`, "../..\n");
     fs.writeFileSync(`${admin}/gitdir`, `${linked}/.git\n`);
     assert.ok(git(main, "worktree", "list", "--porcelain").split(/\r?\n/).includes(`worktree ${linked}`));
+    const oldName = "old name.md", newName = "new name.md", accented = "báo cáo.md";
+    fs.writeFileSync(path.join(main, oldName), "rename content\n");
+    git(main, "add", oldName);
+    git(main, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "-qm", "Add rename source");
+    git(main, "mv", oldName, newName);
+    fs.writeFileSync(path.join(linked, newName), "shared destination\n");
+    fs.writeFileSync(path.join(linked, oldName), "should not clash\n");
+    for (const cwd of [main, linked]) fs.writeFileSync(path.join(cwd, accented), "shared Unicode name\n");
     for (const cwd of [main, linked, solo]) {
       const file = path.join(cwd, "shared.js");
       fs.writeFileSync(file, "initial\n");
@@ -188,10 +197,156 @@ test("real Git skips a lone repo and detects a shared edit across worktrees", as
     assert.equal(lone.calls.some(([, args]) => args.includes("status")), false);
     const pair = await scan(desks(main, linked), run);
     assert.deepEqual(pair.calls.filter(([, args]) => args[0] === "--no-optional-locks"), [status(main), status(linked)]);
-    assert.deepEqual(clashes(pair.snap, () => true).get("t1"), {
-      kind: "file", others: ["t2"], files: ["shared.js"],
-    });
+    const expected = [accented, newName, "shared.js"];
+    assert.deepEqual([...pair.snap.get("t1").files].sort(), expected);
+    const clash = clashes(pair.snap, () => true).get("t1");
+    assert.equal(clash.kind, "file");
+    assert.deepEqual(clash.others, ["t2"]);
+    assert.deepEqual([...clash.files].sort(), expected);
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }
+});
+
+test("real Git keeps the clash after commits, until one branch has the other's work", async () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "pixel-hq-crew-"));
+  try {
+    const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !/^GIT_/i.test(key)));
+    env.HOME = env.XDG_CONFIG_HOME = tmp;
+    for (const who of ["AUTHOR", "COMMITTER"]) { env[`GIT_${who}_NAME`] = "Fixture"; env[`GIT_${who}_EMAIL`] = "fixture@example.invalid"; }
+    const run = (cwd, args) => {
+      const { status: code, stdout, stderr } = spawnSync("git", args, { env, encoding: "utf8", timeout: 8000, cwd });
+      return { code, stdout, stderr };
+    };
+    const git = (cwd, ...args) => { const r = run(cwd, args); assert.equal(r.code, 0, r.stderr); return r.stdout; };
+    const write = (cwd, file, text) => fs.writeFileSync(path.join(cwd, file), text);
+    const commit = (cwd, file, text) => { write(cwd, file, text); git(cwd, "add", "."); git(cwd, "commit", "-qm", file); };
+    const root = fs.realpathSync(tmp).split(path.sep).join("/");
+    const [main, a, b, orphan] = ["main", "a", "b", "orphan"].map((name) => `${root}/${name}`);
+    git(root, "init", "-q", main);
+    commit(main, "app.js", "1\n");
+    git(main, "worktree", "add", "-q", "-b", "a", a);
+    git(main, "worktree", "add", "-q", "-b", "b", b);
+    const check = async (...cwds) => {
+      const { calls, snap } = await scan(desks(...cwds), run);
+      return { files: clashes(snap, () => false).get("t1")?.files ?? [], asked: calls.filter(([, args]) => ["merge-base", "diff"].includes(args[0])).length };
+    };
+
+    write(a, "app.js", "a\n");
+    write(b, "app.js", "b\n");
+    assert.deepEqual(await check(a, b), { files: ["app.js"], asked: 0 }, "nobody has committed");
+    commit(a, "app.js", "a\n");
+    assert.deepEqual((await check(a, b)).files, ["app.js"], "one has committed");
+    commit(b, "app.js", "b\n");
+    assert.deepEqual((await check(a, b)).files, ["app.js"], "both have committed");
+    assert.deepEqual(await check(a, b), { files: ["app.js"], asked: 0 }, "nothing moved, so nothing is asked again");
+    assert.deepEqual(await check(b, a), { files: ["app.js"], asked: 0 }, "the order of the desks doesn't matter");
+
+    assert.notEqual(run(a, ["merge", "-q", "b"]).code, 0);
+    commit(a, "app.js", "a and b\n");
+    assert.deepEqual((await check(a, b)).files, [], "one has merged the other");
+
+    // Both branches get the same commit from main, then change different files.
+    commit(main, "shared.js", "1\n");
+    for (const cwd of [a, b]) git(cwd, "reset", "-q", "--hard", git(main, "rev-parse", "HEAD").trim());
+    commit(a, "only a.js", "a\n");
+    commit(b, "only b.js", "b\n");
+    assert.deepEqual((await check(a, b)).files, [], "shared commits are nobody's change");
+
+    git(main, "worktree", "add", "-q", "--detach", orphan);
+    git(orphan, "checkout", "-q", "--orphan", "orphan");
+    assert.deepEqual((await check(a, orphan)).files, [], "a branch without commits");
+    commit(orphan, "only a.js", "other\n");
+    assert.deepEqual(await check(a, orphan), { files: [], asked: 1 }, "no common history");
+    assert.deepEqual(await check(a, orphan), { files: [], asked: 0 }, "and that is remembered too");
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test("a failed history lookup is tried again on the next scan", async () => {
+  let fail = true;
+  const git = (cwd, args) => {
+    if (args[0] === "rev-parse") return ok(`${cwd}\n/repo/.git\n`);
+    if (args[0] === "worktree") return ok("worktree /repo\nHEAD c1\n\nworktree /repo-wt\nHEAD c2\n");
+    if (args[0] === "merge-base") return fail ? { code: 128, stderr: "fatal" } : ok("c0\n");
+    return ok(args[0] === "diff" ? "shared.js\0" : "");
+  };
+  assert.equal(clashes((await scan(desks("/repo", "/repo-wt"), git)).snap, () => false).size, 0);
+  fail = false;
+  assert.deepEqual(clashes((await scan(desks("/repo", "/repo-wt"), git)).snap, () => false).get("t1").files, ["shared.js"]);
+});
+
+// A repo at /srv/app without the ticket's branch; every other folder is outside Git.
+const hireGit = (bin, args, { cwd }) => {
+  if (bin === "sh") return ok("app\n");
+  if (cwd !== "/srv/app" || args.includes("--verify")) return { code: 128, stdout: "", stderr: "" };
+  return ok(args.includes("--show-toplevel") ? "/srv/app\n" : "");
+};
+
+test("hiring runs every command on the space's machine", async () => {
+  for (const machine of ["vps", null, undefined]) {
+    const calls = [];
+    const exec = async (bin, args, opts) => { calls.push([bin, args, opts]); return hireGit(bin, args, opts); };
+    const hired = await hire(exec, { ticket: "fix/1", repo: "/srv/app", machine });
+    assert.deepEqual(hired, { path: "/srv/.worktrees/app-fix-1", branch: "fix/1", reused: false });
+    assert.deepEqual(calls.map(([bin, args]) => [bin, args[0], args[1]]), [
+      ["git", "rev-parse", "--show-toplevel"],
+      ["git", "worktree", "list"],
+      ["git", "rev-parse", "--verify"],
+      ["git", "worktree", "add"],
+    ]);
+    await assert.rejects(hire(exec, { ticket: "fix/1", repo: "/srv", machine }), /Repos inside it: app/);
+    assert.equal(calls.at(-1)[0], "sh");
+    for (const [, , opts] of calls) {
+      assert.equal(opts.on, machine ?? undefined);
+      assert.ok(opts.cwd && opts.timeout);
+    }
+  }
+});
+
+test("the hire form keeps the space it was opened in", async () => {
+  const source = fs.readFileSync(new URL("../mods/company-agents/hire.js", import.meta.url), "utf8")
+    .replace(/^import .*$/gm, "").replaceAll("export ", "");
+  const input = () => ({ text: "", value() { return this.text; }, set_value(v) { this.text = v; } });
+  for (const [from, to] of [["vps/s1", "s2"], ["s2", "vps/s1"]]) {
+    const all = [{ id: "vps/s1", machine: "vps", folder: "/srv/app" }, { id: "s2", machine: null, folder: "/srv/app" }];
+    const show = (id) => { for (const s of all) s.active = s.id === id; };
+    const calls = [], tabs = [];
+    const exec = async (bin, args, opts) => { calls.push(opts.on ?? null); return hireGit(bin, args, opts); };
+    const { openHire, doHire } = new Function("panes", "spaces", "run", "exec", "hire", `${source}\nreturn { openHire, doHire };`)(
+      () => [], () => all.map((s) => ({ ...s })), (name, args) => tabs.push([name, args]), exec, hire);
+    const self = { hiring: { open: false, program: "claude" }, repoInput: input(), ticketInput: input() };
+    const cx = { notify() {} };
+
+    show(from);
+    openHire(self, cx);
+    self.ticketInput.set_value("fix-1");
+    show(to);
+    await doHire(self, cx);
+
+    assert.equal(self.hiring.error, "");
+    assert.deepEqual(new Set(calls), new Set([from === "s2" ? null : "vps"]));
+    assert.deepEqual(tabs, [["tab.new", { name: "fix-1", folder: "/srv/.worktrees/app-fix-1", argv: ["claude"], space: from }]]);
+  }
+});
+
+test("a remote machine's desks are scanned on that machine", async () => {
+  const { calls, snap } = await scan(
+    [{ address: "t1", cwd: "/repo", machine: "vps" }, { address: "t2", cwd: "/repo-wt", machine: "vps" }],
+    (cwd, args) => ok(args[0] === "rev-parse" ? `${cwd}\n/repo/.git\n` : " M shared.js\0"),
+  );
+  for (const [, , opts] of calls) assert.equal(opts.on, "vps");
+  assert.equal(snap.get("t1").machine, "vps");
+  assert.deepEqual(clashes(snap, () => false).get("t1"), { kind: "file", others: ["t2"], files: ["shared.js"] });
+});
+
+test("the same path on two machines is two folders, never a clash", async () => {
+  const { calls, snap } = await scan(
+    [{ address: "t1", cwd: "/repo", machine: "vps" }, { address: "t2", cwd: "/repo" }],
+    (cwd, args) => ok(args[0] === "rev-parse" ? `${cwd}\n/repo/.git\n` : " M shared.js\0"),
+  );
+  assert.equal(clashes(snap, () => true).size, 0);
+  assert.equal(calls.filter(([, , opts]) => opts.on === "vps").length, 1);
+  assert.equal(calls.filter(([, , opts]) => !opts.on).length, 1);
 });

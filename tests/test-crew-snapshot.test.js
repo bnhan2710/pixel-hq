@@ -330,3 +330,23 @@ test("the hire form keeps the space it was opened in", async () => {
     assert.deepEqual(tabs, [["tab.new", { name: "fix-1", folder: "/srv/.worktrees/app-fix-1", argv: ["claude"], space: from }]]);
   }
 });
+
+test("a remote machine's desks are scanned on that machine", async () => {
+  const { calls, snap } = await scan(
+    [{ address: "t1", cwd: "/repo", machine: "vps" }, { address: "t2", cwd: "/repo-wt", machine: "vps" }],
+    (cwd, args) => ok(args[0] === "rev-parse" ? `${cwd}\n/repo/.git\n` : " M shared.js\0"),
+  );
+  for (const [, , opts] of calls) assert.equal(opts.on, "vps");
+  assert.equal(snap.get("t1").machine, "vps");
+  assert.deepEqual(clashes(snap, () => false).get("t1"), { kind: "file", others: ["t2"], files: ["shared.js"] });
+});
+
+test("the same path on two machines is two folders, never a clash", async () => {
+  const { calls, snap } = await scan(
+    [{ address: "t1", cwd: "/repo", machine: "vps" }, { address: "t2", cwd: "/repo" }],
+    (cwd, args) => ok(args[0] === "rev-parse" ? `${cwd}\n/repo/.git\n` : " M shared.js\0"),
+  );
+  assert.equal(clashes(snap, () => true).size, 0);
+  assert.equal(calls.filter(([, , opts]) => opts.on === "vps").length, 1);
+  assert.equal(calls.filter(([, , opts]) => !opts.on).length, 1);
+});

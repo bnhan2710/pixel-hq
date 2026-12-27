@@ -107,37 +107,59 @@ async function committedFor(exec, common, tops, next) {
 // Where is each desk working? items: [{ address, cwd }] -> Map(address -> { cwd, top, common, files, committed? }).
 // `top` is the worktree root and `common` identifies the repo across worktrees. Both are null outside Git.
 // Only repos shared by two or more desks need `files` for clashes(), and only those with two or more worktrees `committed`.
+// A desk's machine: every command for it runs there, or here when it has none.
+const onMachine = (exec, machine) =>
+  machine ? (cmd, args, opts = {}) => exec(cmd, args, { ...opts, on: machine }) : exec;
+
+// The same path on two machines is two different folders, so every lookup key carries the machine.
+const machineKey = (machine, value) => `${machine ?? ""}\u0000${value}`;
+const unmachine = (key) => key.split("\u0000");
+
 export async function snapshot(exec, items) {
   const desks = new Map(items.map((it) => [it.address, it]));
   const byCwd = new Map();
-  for (const { cwd } of desks.values()) if (cwd) byCwd.set(cwd, null);
-  await Promise.all([...byCwd.keys()].map(async (cwd) => {
-    byCwd.set(cwd, await repoPaths(exec, cwd).catch(() => null));
+  for (const { cwd, machine } of desks.values()) if (cwd) byCwd.set(machineKey(machine, cwd), null);
+  await Promise.all([...byCwd.keys()].map(async (key) => {
+    const [machine, cwd] = unmachine(key);
+    byCwd.set(key, await repoPaths(onMachine(exec, machine || undefined), cwd).catch(() => null));
   }));
 
   const commonCounts = new Map();
-  for (const { cwd } of desks.values()) {
-    const common = byCwd.get(cwd)?.common;
-    if (common) commonCounts.set(common, (commonCounts.get(common) ?? 0) + 1);
+  for (const { cwd, machine } of desks.values()) {
+    const common = byCwd.get(machineKey(machine, cwd))?.common;
+    if (common) {
+      const key = machineKey(machine, common);
+      commonCounts.set(key, (commonCounts.get(key) ?? 0) + 1);
+    }
   }
   const byTop = new Map(), topsOf = new Map();
-  for (const repo of byCwd.values()) {
-    if (!repo || commonCounts.get(repo.common) < 2) continue;
-    byTop.set(repo.top, null);
-    topsOf.set(repo.common, (topsOf.get(repo.common) ?? new Set()).add(repo.top));
+  for (const { cwd, machine } of desks.values()) {
+    const repo = byCwd.get(machineKey(machine, cwd));
+    if (!repo || commonCounts.get(machineKey(machine, repo.common)) < 2) continue;
+    byTop.set(machineKey(machine, repo.top), null);
+    const key = machineKey(machine, repo.common);
+    topsOf.set(key, (topsOf.get(key) ?? new Set()).add(machineKey(machine, repo.top)));
   }
   const committed = new Map(), next = new Map();
   await Promise.all([
-    ...[...byTop.keys()].map(async (top) => { byTop.set(top, await statusFor(exec, top)); }),
-    ...[...topsOf].filter(([, tops]) => tops.size > 1).map(async ([common, tops]) => {
-      for (const [top, files] of await committedFor(exec, common, [...tops], next)) committed.set(top, files);
+    ...[...byTop.keys()].map(async (key) => {
+      const [machine, top] = unmachine(key);
+      byTop.set(key, await statusFor(onMachine(exec, machine || undefined), top));
+    }),
+    ...[...topsOf].filter(([, tops]) => tops.size > 1).map(async ([commonKey, tops]) => {
+      const [machine, common] = unmachine(commonKey);
+      const execOn = onMachine(exec, machine || undefined);
+      for (const [top, files] of await committedFor(execOn, common, [...tops].map((top) => unmachine(top)[1]), next)) {
+        committed.set(machineKey(machine, top), files);
+      }
     }),
   ]);
   history = next;
 
-  return new Map([...desks].map(([address, { cwd }]) => {
-    const { top, common } = byCwd.get(cwd) ?? { top: null, common: null };
-    return [address, { cwd, top, common, files: new Set(byTop.get(top)), ...(committed.has(top) && { committed: committed.get(top) }) }];
+  return new Map([...desks].map(([address, { cwd, machine }]) => {
+    const { top, common } = byCwd.get(machineKey(machine, cwd)) ?? { top: null, common: null };
+    const key = machineKey(machine, top);
+    return [address, { cwd, ...(machine ? { machine } : {}), top, common, files: new Set(byTop.get(key)), ...(committed.has(key) && { committed: committed.get(key) }) }];
   }));
 }
 
@@ -159,13 +181,15 @@ export function clashes(snap, isWorking) {
   for (let i = 0; i < addrs.length; i++) {
     for (let j = i + 1; j < addrs.length; j++) {
       const [a, b] = [addrs[i], addrs[j]], A = snap.get(a), B = snap.get(b);
+      // Desks on two machines never clash: the same path there is not the same repo.
+      const sameMachine = (A.machine ?? null) === (B.machine ?? null);
       if (A.top && B.top) {
-        if (A.common !== B.common) continue;
+        if (!sameMachine || A.common !== B.common) continue;
         if (A.top === B.top) { if (isWorking(a) && isWorking(b)) note(a, b, "folder", [...A.files].filter((f) => B.files.has(f))); continue; }
         const theirs = new Set([...B.files, ...(B.committed?.get(A.top) ?? [])]);
         const hit = [...new Set([...A.files, ...(A.committed?.get(B.top) ?? [])])].filter((f) => theirs.has(f));
         if (hit.length) note(a, b, "file", hit);
-      } else if (!A.top && !B.top && A.cwd && A.cwd === B.cwd && isWorking(a) && isWorking(b)) note(a, b, "folder", []);
+      } else if (sameMachine && !A.top && !B.top && A.cwd && A.cwd === B.cwd && isWorking(a) && isWorking(b)) note(a, b, "folder", []);
     }
   }
   return out;
@@ -210,4 +234,3 @@ export function agentTaskArgv(run, key = "") {
   }
   return base;
 }
-

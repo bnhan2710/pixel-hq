@@ -1298,7 +1298,6 @@ export default class CompanyMusic extends View {
                   this.history.map((h) => {
                     const active = music.url === h.url;
                     const isMedia = h.url.includes("youtube.com") || h.url.includes("youtu.be") || h.url.includes("soundcloud.com");
-                    const icon = isMedia ? "🎬" : "📻";
                     const badgeText = h.url.includes("soundcloud") ? "SOUNDCLOUD" : isMedia ? "YOUTUBE" : "DIRECT";
                     const badgeColor = isMedia ? "#f38ba8" : "#89b4fa";
 
@@ -1326,7 +1325,9 @@ export default class CompanyMusic extends View {
                           .min_w(0)
                           .flex_1()
                           .child(
-                            div()
+                            h_flex()
+                              .gap(3)
+                              .items_center()
                               .px(4)
                               .py(0.5)
                               .bg(`${badgeColor}22`)
@@ -1336,7 +1337,8 @@ export default class CompanyMusic extends View {
                               .font_family(MONO)
                               .font_bold()
                               .text_color(badgeColor)
-                              .child(`${icon} ${badgeText}`)
+                              .child(svg(isMedia ? "mods/company-music/play.svg" : "mods/company-status/boombox.svg").size(9).flex_none().text_color(badgeColor))
+                              .child(div().child(badgeText))
                           )
                           .child(
                             v_flex()

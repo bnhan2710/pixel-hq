@@ -1356,7 +1356,7 @@ export default class Agents extends View {
             .w(22)
             .h(16)
             .cursor_pointer()
-            .tooltip(isPlaying ? `📻 ${title} · Click to open controls` : "📻 Pixel MusicBox · Click to open")
+            .tooltip(isPlaying ? `${title} · Click to open controls` : "Pixel MusicBox · Click to open")
             .on_click((_e, cx) => {
               cx.stop_propagation();
               run("mod.open", { name: "company-music" });

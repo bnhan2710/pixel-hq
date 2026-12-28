@@ -93,7 +93,7 @@ Mỗi chương trình agent là một loài, để bạn nhìn qua là biết ai
 | shipped | giơ càng lên, nhảy tưng tưng, lấp lánh |
 | idle | nhắm mắt uống cà phê; ngủ gật với chữ Zzz lơ lửng sau 2 phút; chuông báo thức pixel rung giục làm việc sau 5 phút; cả hai đếm lại khi bạn xem agent (click để đánh thức/nudge) |
 
-Thú cưng, bàn và căn phòng đều được vẽ từ các hình chữ nhật và tạo chuyển động bằng `.loop()` gốc của Herdr. Hình ảnh duy nhất là logo, và bộ đếm giờ duy nhất là một nhịp một giây quyết định khi nào thú cưng đứng dậy ra ngoài.
+Thú cưng, bàn và căn phòng đều được vẽ từ các hình chữ nhật và tạo chuyển động bằng `.loop()` gốc của Herdr. Hình ảnh duy nhất là logo.
 
 ## Cài đặt
 
@@ -104,7 +104,7 @@ Nhờ agent của bạn:
 Hoặc làm tay: chép `layouts/`, `mods/` và `themes/` vào `~/.config/herdr-app/`, thoát rồi mở lại Herdr một lần,
 sau đó chọn **pixel-hq** trong Settings > Look. Layout tự mang theme **pixel-hq**, luôn tối kể cả khi hệ thống đang ở chế độ sáng.
 
-Mod là code được tin cậy và Herdr không chạy chúng trong sandbox. Repo này có khoảng 4.200 dòng JavaScript. Các chương trình duy nhất nó chạy là các công cụ cục bộ
+Mod là code được tin cậy và Herdr không chạy chúng trong sandbox. Các mod có khoảng 13.000 dòng JavaScript. Các chương trình duy nhất nó chạy là các công cụ cục bộ
 (`mkdir`, `cp`, `open`, `git` để xem mỗi bàn đã sửa gì và tạo worktree khi bạn thuê staff, và Chrome/ImageMagick khi bạn chuyển đổi ảnh động trong trình chỉnh figures). Nó cũng thiết lập các agent bạn đang có, nên ghi vài file ra ngoài thư mục của mình: xem danh sách bên dưới. Nó kết nối tới GitHub để cập nhật: phần kiểm tra cập nhật đọc thông tin phát hành công khai, còn khi bạn bấm **Update now** thì nó tải các file của repo này (xem "Cập nhật"). Ngoài ra chỉ có các ping ẩn danh mỗi ngày đã mô tả ở trên. Hãy đọc code trước khi cài.
 
 ### Những gì nó ghi ra ngoài thư mục của mình

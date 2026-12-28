@@ -96,7 +96,7 @@ One species per agent program, so you can tell who is who at a glance:
 | shipped | claws up, hops, sparkles |
 | idle | eyes closed, a mug of coffee steaming at the desk; snoozes with drifting Zzz after 2m; retro alarm clock rings and urges to work after 5m; both reset when you look at the agent (click to nudge awake) |
 
-The pets, desks and room are drawn from rectangles and animated with Herdr's native `.loop()`. The only picture is the logo, and the only timer is a one-second tick that decides when a pet steps out.
+The pets, desks and room are drawn from rectangles and animated with Herdr's native `.loop()`. The only picture is the logo.
 
 ## Install
 
@@ -107,7 +107,7 @@ Ask your agent:
 Or by hand: copy `layouts/`, `mods/` and `themes/` into `~/.config/herdr-app/`, quit and reopen Herdr once,
 then pick **pixel-hq** in Settings > Look. It brings its own **pixel-hq** theme, dark even when your system is in light mode.
 
-Mods are trusted code and Herdr does not sandbox them. This repo is about 4,200 lines of JavaScript. The only programs it runs are local helpers
+Mods are trusted code and Herdr does not sandbox them. The mods contain about 13,000 lines of JavaScript. The only programs it runs are local helpers
 (`mkdir`, `cp`, `open`, `git` to see what each desk changed and to make worktrees when you hire, and Chrome/ImageMagick when you convert an animated picture in the figures editor). It also sets up the agents you have, which writes a few files outside its own folders: see the list below. It talks to GitHub for updates: the update check reads public release metadata, and pressing **Update now** downloads this repo's files (see "Update"). The only other outbound requests are the anonymous daily heartbeats described above. Read it before you install it.
 
 ### What it writes outside its own folders

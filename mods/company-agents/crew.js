@@ -64,11 +64,13 @@ async function repoPaths(exec, cwd) {
 }
 
 // Git's answers about pairs of commits. They never change, so each is kept for as long as a desk needs it.
+// Keys carry the machine: the same commit names on two machines are two different histories, and one
+// machine's scan must not drop what another machine already learned.
 let history = new Map();
 
 // What each branch has committed since it split from each of the others: Map(top -> Map(other top -> [path])).
 // Costs one Git call when no branch has moved.
-async function committedFor(exec, common, tops, next) {
+async function committedFor(exec, common, tops, next, machine) {
   const heads = new Map(), out = new Map(tops.map((top) => [top, new Map()]));
   let top;
   for (const line of ((await run(exec, common, ["worktree", "list", "--porcelain"])) ?? "").split(/\r?\n/)) {
@@ -77,7 +79,7 @@ async function committedFor(exec, common, tops, next) {
     else if (line.startsWith("HEAD ") && out.has(top) && !/^0+$/.test(line.slice(5))) heads.set(top, line.slice(5));
   }
   const ask = async (...args) => {
-    const key = args.join(" ");
+    const key = machineKey(machine, args.join(" "));
     if (!next.has(key)) {
       if (history.has(key)) next.set(key, history.get(key));
       else {
@@ -119,10 +121,23 @@ export async function snapshot(exec, items) {
   const desks = new Map(items.map((it) => [it.address, it]));
   const byCwd = new Map();
   for (const { cwd, machine } of desks.values()) if (cwd) byCwd.set(machineKey(machine, cwd), null);
+  // A machine that answered nothing at all is offline, not empty: reject so the caller keeps its last
+  // good answer instead of replacing it with desks that carry no warnings. Locally a failure is just
+  // Git missing or a folder that is gone, which is a plain "not a repo".
+  const failures = new Map();
   await Promise.all([...byCwd.keys()].map(async (key) => {
     const [machine, cwd] = unmachine(key);
-    byCwd.set(key, await repoPaths(onMachine(exec, machine || undefined), cwd).catch(() => null));
+    try {
+      byCwd.set(key, await repoPaths(onMachine(exec, machine || undefined), cwd));
+    } catch (error) {
+      byCwd.set(key, null);
+      if (machine) failures.set(machine, [...(failures.get(machine) ?? []), error]);
+    }
   }));
+  for (const [machine, errors] of failures) {
+    const desksHere = [...byCwd.keys()].filter((key) => unmachine(key)[0] === machine).length;
+    if (errors.length === desksHere) throw errors[0];
+  }
 
   const commonCounts = new Map();
   for (const { cwd, machine } of desks.values()) {
@@ -140,7 +155,7 @@ export async function snapshot(exec, items) {
     const key = machineKey(machine, repo.common);
     topsOf.set(key, (topsOf.get(key) ?? new Set()).add(machineKey(machine, repo.top)));
   }
-  const committed = new Map(), next = new Map();
+  const committed = new Map(), next = new Map(history);
   await Promise.all([
     ...[...byTop.keys()].map(async (key) => {
       const [machine, top] = unmachine(key);
@@ -149,7 +164,7 @@ export async function snapshot(exec, items) {
     ...[...topsOf].filter(([, tops]) => tops.size > 1).map(async ([commonKey, tops]) => {
       const [machine, common] = unmachine(commonKey);
       const execOn = onMachine(exec, machine || undefined);
-      for (const [top, files] of await committedFor(execOn, common, [...tops].map((top) => unmachine(top)[1]), next)) {
+      for (const [top, files] of await committedFor(execOn, common, [...tops].map((top) => unmachine(top)[1]), next, machine)) {
         committed.set(machineKey(machine, top), files);
       }
     }),

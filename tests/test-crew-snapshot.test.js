@@ -305,28 +305,78 @@ test("hiring runs every command on the space's machine", async () => {
   }
 });
 
-test("the hire form keeps the space it was opened in", async () => {
+function hireForm(host) {
   const source = fs.readFileSync(new URL("../mods/company-agents/hire.js", import.meta.url), "utf8")
     .replace(/^import .*$/gm, "").replaceAll("export ", "");
+  const names = ["panes", "spaces", "run", "exec", "hire", "knownAgents"];
+  const { openHire, doHire } = new Function(...names, `${source}\nreturn { openHire, doHire };`)(...names.map(name => host[name]));
   const input = () => ({ text: "", value() { return this.text; }, set_value(v) { this.text = v; } });
+  const self = { hiring: { open: false, program: "claude" }, repoInput: input(), ticketInput: input() }, cx = { notify() {} };
+  return { self, open: () => openHire(self, cx), submit: () => doHire(self, cx) };
+}
+const settled = () => new Promise(resolve => setImmediate(resolve));
+
+test("the hire form keeps the space it was opened in", async () => {
   for (const [from, to] of [["vps/s1", "s2"], ["s2", "vps/s1"]]) {
     const all = [{ id: "vps/s1", machine: "vps", folder: "/srv/app" }, { id: "s2", machine: null, folder: "/srv/app" }];
     const show = (id) => { for (const s of all) s.active = s.id === id; };
     const calls = [], tabs = [];
     const exec = async (bin, args, opts) => { calls.push(opts.on ?? null); return hireGit(bin, args, opts); };
-    const { openHire, doHire } = new Function("panes", "spaces", "run", "exec", "hire", `${source}\nreturn { openHire, doHire };`)(
-      () => [], () => all.map((s) => ({ ...s })), (name, args) => tabs.push([name, args]), exec, hire);
-    const self = { hiring: { open: false, program: "claude" }, repoInput: input(), ticketInput: input() };
-    const cx = { notify() {} };
+    const { self, open, submit } = hireForm({
+      panes: () => [], spaces: () => all.map((s) => ({ ...s })), run: (name, args) => tabs.push([name, args]), exec, hire,
+      knownAgents: async () => [{ key: "claude", installed: true, run: ["claude"] }],
+    });
 
     show(from);
-    openHire(self, cx);
+    open();
+    await settled();
     self.ticketInput.set_value("fix-1");
     show(to);
-    await doHire(self, cx);
+    await submit();
 
     assert.equal(self.hiring.error, "");
     assert.deepEqual(new Set(calls), new Set([from === "s2" ? null : "vps"]));
     assert.deepEqual(tabs, [["tab.new", { name: "fix-1", folder: "/srv/.worktrees/app-fix-1", argv: ["claude"], space: from }]]);
   }
+});
+
+test("the hire form offers the agents installed on the space's machine", async () => {
+  const agent = (key, installed = true) => ({ key, installed, run: [key, "--start"] });
+  const space = { id: "s1", active: true, machine: "vps", folder: "/srv/app" }, asked = [], hired = [], tabs = [];
+  let answer;
+  const { self, open, submit } = hireForm({
+    panes: () => [], spaces: () => [{ ...space }], run: (_name, args) => tabs.push(args.argv), exec() {},
+    hire: async () => { hired.push(self.hiring.program); return { path: "/p", branch: "b" }; },
+    knownAgents: ({ on }) => { asked.push(on); return answer; },
+  });
+  const h = self.hiring, offered = () => h.agents?.map(a => a.key);
+  const reopen = async (next) => { answer = next; if (h.open) open(); open(); await settled(); };
+
+  await reopen(Promise.resolve([agent("claude", false), agent("codex"), agent("pi")]));
+  assert.deepEqual(asked, ["vps"]);
+  assert.deepEqual(offered(), ["codex", "pi"]);
+  assert.equal(h.program, "codex", "the default is one of the agents shown");
+  h.program = "pi";
+  await submit();
+  assert.deepEqual(tabs, [["pi", "--start"]]);
+
+  await reopen(Promise.resolve([agent("claude", false)]));
+  assert.deepEqual(offered(), []);
+  await submit();
+  assert.deepEqual(hired, ["pi"], "nothing is created without an installed agent");
+
+  await reopen(Promise.reject(new Error("offline")));
+  assert.deepEqual(offered(), ["claude", "codex", "opencode", "agy", "hermes"]);
+  assert.equal(h.program, "claude");
+
+  let late;
+  await reopen(new Promise(resolve => { late = resolve; }));
+  assert.equal(offered(), undefined);
+  await submit();
+  assert.deepEqual(hired, ["pi"], "nothing is created before the check is done");
+  space.machine = "other";
+  await reopen(Promise.resolve([agent("agy")]));
+  late([agent("codex")]);
+  await settled();
+  assert.deepEqual(offered(), ["agy"], "an answer for an earlier opening is dropped");
 });

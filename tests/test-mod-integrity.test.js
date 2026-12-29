@@ -258,6 +258,34 @@ if (fs.readFileSync(duckOffice, "utf8") !== fs.readFileSync(duckPane, "utf8")) {
   logPass(`Confirmed ${duckOfficeRel} and ${duckPaneRel} are identical`);
 }
 
+// Both panels share one scans map in the same VM, so their copies of it and of repoStatus() must agree.
+const filesMain = "mods/company-files/main.js";
+const changesMain = "mods/company-changes/main.js";
+function repoStatusBlock(rel) {
+  const content = fs.readFileSync(path.join(REPO_ROOT, rel), "utf8").replace(/\r\n/g, "\n");
+  const start = content.indexOf("const scans =");
+  const fn = start < 0 ? -1 : content.indexOf("async function repoStatus(", start);
+  const end = fn < 0 ? -1 : content.indexOf("\n}\n", fn);
+  if (end < 0) {
+    logError(rel, null, "Cannot find the block from `const scans =` to the end of `repoStatus()`.");
+    return null;
+  }
+  return content.slice(start, end + 2);
+}
+const filesBlock = repoStatusBlock(filesMain);
+const changesBlock = repoStatusBlock(changesMain);
+if (filesBlock !== null && changesBlock !== null) {
+  if (filesBlock !== changesBlock) {
+    logError(
+      filesMain,
+      null,
+      `The scans map and repoStatus() in ${filesMain} and ${changesMain} must match. Update both copies, since both panels read each other's scans.`
+    );
+  } else {
+    logPass(`Confirmed the scans map and repoStatus() in ${filesMain} and ${changesMain} are identical`);
+  }
+}
+
 // -------------------------------------------------------------
 // Summary
 // -------------------------------------------------------------

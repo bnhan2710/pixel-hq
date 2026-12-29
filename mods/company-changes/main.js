@@ -282,6 +282,14 @@ export default class Changes extends View {
     this.busy = true; this.note = null;
     cx.spawn(async (cx) => {
       try {
+        // The list on screen can be seconds old, so ask Git again before staging anything.
+        const conflicts = await exec("git", ["diff", "--name-only", "--diff-filter=U", "-z"], { cwd: root, on });
+        if (conflicts.code !== 0) throw new Error((conflicts.stderr || conflicts.stdout).trim());
+        const first = conflicts.stdout.split("\0").find(Boolean);
+        if (first) {
+          if (this.current(context)) this.note = `Resolve the conflict in ${first} first`;
+          return;
+        }
         for (const args of [["add", "-A"], ["commit", "-m", message]]) {
           const r = await exec("git", args, { cwd: root, on });
           if (r.code !== 0) throw new Error((r.stderr || r.stdout).trim());

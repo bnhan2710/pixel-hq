@@ -324,6 +324,43 @@ test("one machine's scan keeps another machine's Git answers", async () => {
   assert.deepEqual([...clashes(again, () => false).get("t1").files], ["shared.js"]);
 });
 
+test('a machine whose ssh exits 255 counts as offline, not as a folder without Git', async () => {
+  const items = [
+    { address: "v1", cwd: "/srv/a", machine: "vps" },
+    { address: "v2", cwd: "/srv/b", machine: "vps" },
+  ];
+  // ssh reports an unreachable host by exiting 255 with the reason on stderr, and git never runs.
+  const sshDown = () => Promise.resolve({ code: 255, stdout: "", stderr: "ssh: connect to host vps port 22: Connection timed out\n" });
+  await assert.rejects(snapshot(sshDown, items), /ssh: connect to host vps/);
+});
+
+test('the Git cache follows the commits in play instead of growing with every commit', async () => {
+  const repo = "/srv/cache", wt = "/srv/cache-wt";
+  let heads = ["q1", "q2"];
+  const asked = [];
+  const exec = async (bin, args, opts) => {
+    if (args[0] === "rev-parse") return ok(`${opts.cwd}\n${repo}/.git\n`);
+    if (args[0] === "worktree") return ok(`worktree ${repo}\nHEAD ${heads[0]}\n\nworktree ${wt}\nHEAD ${heads[1]}\n`);
+    if (args[0] === "merge-base") { asked.push(args.slice(1).join(" ")); return ok("base\n"); }
+    if (args[0] === "diff") return ok("a.js\0");
+    return ok("");
+  };
+  const items = [{ address: "v1", cwd: repo, machine: "vps" }, { address: "v2", cwd: wt, machine: "vps" }];
+  await snapshot(exec, items);
+  assert.ok(asked.length > 0, "the first scan asks Git");
+
+  asked.length = 0;
+  await snapshot(exec, items);
+  assert.deepEqual(asked, [], "a second scan of the same commits answers from the cache");
+
+  heads = ["q3", "q4"];
+  await snapshot(exec, items);
+  asked.length = 0;
+  heads = ["q1", "q2"];
+  await snapshot(exec, items);
+  assert.ok(asked.length > 0, "the commits the scan stopped using are asked again, so the cache did not keep them");
+});
+
 // A repo at /srv/app without the ticket's branch; every other folder is outside Git.
 const hireGit = (bin, args, { cwd }) => {
   if (bin === "sh") return ok("app\n");

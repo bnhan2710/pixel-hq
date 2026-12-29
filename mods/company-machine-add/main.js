@@ -23,11 +23,18 @@ const box = (frame, fill, shadow) => [
 const I = (name) => `mods/company-machine-add/${name}.svg`;
 const shellArg = (target) => /^[a-z0-9_@%+=:,./-]+$/i.test(target) ? target : "'" + target.replace(/'/g, "'\\''") + "'";
 
+// The words of a value as ssh splits them: a quoted part loses its quotes,
+// and a # at the start of a word begins a comment.
+function words(value) {
+  const all = value.match(/(?:"[^"]*"|'[^']*'|[^\s"'])+/g) ?? [];
+  const comment = all.findIndex((w) => w.startsWith("#"));
+  return (comment < 0 ? all : all.slice(0, comment)).map((w) => w.replace(/"([^"]*)"|'([^']*)'/g, "$1$2"));
+}
+
 // An Include's files, as ssh finds them: ~ is home, a relative path is
 // under ~/.ssh, and a pattern matches files (through sh; none where there's no sh).
 async function includeFiles(value) {
-  const paths = (value.match(/"[^"]*"|\S+/g) ?? [])
-    .map((p) => p.replace(/^"|"$/g, ""))
+  const paths = words(value)
     .map((p) => (p.startsWith("~/") ? `${home()}/${p.slice(2)}` : p.startsWith("/") || /^[a-z]:[\\/]/i.test(p) ? p : `${home()}/.ssh/${p}`));
   const files = [];
   for (const p of paths) {
@@ -55,13 +62,13 @@ async function parseConfig(text, hosts = [], depth = 0) {
     if (!m) continue;
     const [key, value] = [m[1].toLowerCase(), m[2].trim()];
     if (key === "host" || key === "match") {
-      const names = key === "host" ? value.split(/\s+/).filter((h) => h && !/[*?!]/.test(h) && !hosts.some((x) => x.alias === h || x.aliases.includes(h))) : [];
+      const names = key === "host" ? words(value).filter((h) => h && !/[*?!]/.test(h) && !hosts.some((x) => x.alias === h || x.aliases.includes(h))) : [];
       cur = names.length ? { alias: names[0], aliases: names.slice(1), hostname: null, user: null } : null;
       if (cur) hosts.push(cur);
     } else if (key === "include" && depth < 16) {
       for (const f of await includeFiles(value)) await parseConfig(await readTextFile(f).catch(() => null), hosts, depth + 1);
-    } else if (cur && key === "hostname") cur.hostname = value;
-    else if (cur && key === "user") cur.user = value;
+    } else if (cur && key === "hostname") cur.hostname = words(value)[0] ?? null;
+    else if (cur && key === "user") cur.user = words(value)[0] ?? null;
   }
   return hosts;
 }

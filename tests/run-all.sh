@@ -68,6 +68,8 @@ node "$SCRIPT_DIR/test-status-telemetry.test.js"
 echo ""
 node "$SCRIPT_DIR/test-company-switcher-empty.test.js"
 echo ""
+node "$SCRIPT_DIR/test-changes-commit-conflict.test.js"
+echo ""
 LIVE_NOTE=""
 if command -v hc >/dev/null 2>&1; then
   bash "$SCRIPT_DIR/test-live-e2e.test.sh"

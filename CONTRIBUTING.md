@@ -74,4 +74,5 @@ The live test, `test-live-e2e.test.sh`, needs Herdr's `hc` command. Without `hc`
 ## Good to know
 
 - `mods/company-agents/duck.js` and `mods/company-pane/duck.js` must stay identical. After you change one, copy it over the other. A test checks this.
+- `mods/company-files/main.js` and `mods/company-changes/main.js` each have a copy of the `scans` map and `repoStatus()`. Both panels read each other's scans, so keep the two copies identical. A test checks this too.
 - `tests/run-all.sh` lists every test by name. Add your new test file there, or CI will not run it.

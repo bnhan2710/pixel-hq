@@ -44,6 +44,11 @@ function commonPath(top, common) {
 async function repoPaths(exec, cwd) {
   const args = ["rev-parse", "--show-toplevel", "--path-format=absolute", "--git-common-dir"];
   const r = await exec("git", args, { cwd, timeout: 8000 });
+  // ssh exits with 255 when it cannot reach the machine, so git never ran. That is an offline machine,
+  // not a folder without Git: throwing lets snapshot keep the machine's last good answer.
+  if (r.code === 255 || /^(?:ssh|Connection|kex_exchange_identification)\b/m.test(String(r.stderr ?? ""))) {
+    throw new Error(String(r.stderr ?? "").trim() || "ssh exited with 255");
+  }
   const lines = (r.stdout ?? "").replace(/\r?\n$/, "").split(/\r?\n/);
   if (r.code === 0) {
     if (lines.length === 1) return null;
@@ -70,7 +75,7 @@ let history = new Map();
 
 // What each branch has committed since it split from each of the others: Map(top -> Map(other top -> [path])).
 // Costs one Git call when no branch has moved.
-async function committedFor(exec, common, tops, next, machine) {
+async function committedFor(exec, common, tops, next, machine, used) {
   const heads = new Map(), out = new Map(tops.map((top) => [top, new Map()]));
   let top;
   for (const line of ((await run(exec, common, ["worktree", "list", "--porcelain"])) ?? "").split(/\r?\n/)) {
@@ -89,6 +94,7 @@ async function committedFor(exec, common, tops, next, machine) {
         next.set(key, r.stdout ?? "");
       }
     }
+    used.add(key);
     return next.get(key);
   };
   const desks = [...heads];
@@ -156,6 +162,10 @@ export async function snapshot(exec, items) {
     topsOf.set(key, (topsOf.get(key) ?? new Set()).add(machineKey(machine, repo.top)));
   }
   const committed = new Map(), next = new Map(history);
+  // Answers the machines in this scan still use. Everything else about them is dropped at the end, so the
+  // cache follows the commits in play instead of growing with every commit the desks ever had.
+  const used = new Set();
+  const scanned = new Set([...desks.values()].map(({ machine }) => machine ?? ""));
   await Promise.all([
     ...[...byTop.keys()].map(async (key) => {
       const [machine, top] = unmachine(key);
@@ -164,12 +174,12 @@ export async function snapshot(exec, items) {
     ...[...topsOf].filter(([, tops]) => tops.size > 1).map(async ([commonKey, tops]) => {
       const [machine, common] = unmachine(commonKey);
       const execOn = onMachine(exec, machine || undefined);
-      for (const [top, files] of await committedFor(execOn, common, [...tops].map((top) => unmachine(top)[1]), next, machine)) {
+      for (const [top, files] of await committedFor(execOn, common, [...tops].map((top) => unmachine(top)[1]), next, machine, used)) {
         committed.set(machineKey(machine, top), files);
       }
     }),
   ]);
-  history = next;
+  history = new Map([...next].filter(([key]) => used.has(key) || !scanned.has(unmachine(key)[0])));
 
   return new Map([...desks].map(([address, { cwd, machine }]) => {
     const { top, common } = byCwd.get(machineKey(machine, cwd)) ?? { top: null, common: null };

@@ -76,6 +76,15 @@ class PiSessionHistoryTest(unittest.TestCase):
         row, = scanner.pi_rows(self.sessions, {self.project})
         self.assertEqual(row["cliId"], SESSION)
 
+    def test_deleted_cwd_under_symlinked_parent_is_unavailable(self):
+        alias = self.home / "alias"
+        alias.symlink_to(self.project, target_is_directory=True)
+        deleted = alias / "deleted"
+        self.write("deleted.jsonl", self.header(cwd=str(deleted)))
+        row, = scanner.pi_rows(self.sessions, {self.project})
+        self.assertEqual(row["folder"], str(deleted))
+        self.assertFalse(row["available"])
+
     def test_xdg_omp_history(self):
         data = self.home / "xdg-data"
         self.sessions = data / "omp/sessions"

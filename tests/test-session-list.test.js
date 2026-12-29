@@ -36,14 +36,53 @@ function createList(host, query) {
     { new: element }, ...Object.values(host));
 }
 
-test("saved sessions keep child rows inline and open the selected provider once", async () => {
+test("the office loads saved sessions and installs the Gemini hook only on supported hosts", async () => {
+  const main = fs.readFileSync(path.join(path.dirname(file), "main.js"), "utf8")
+    .replace(/^import .*;$/gm, "").replace("export default ", "")
+    .replace('import("./linked-sessions.js")', "Promise.resolve(sessions)");
+  for (const [platform, checking, enabled] of [
+    ["macos", false, true], ["linux", false, true], ["windows", false, false],
+    [undefined, false, false], ["linux", true, false], ["macos", true, false],
+  ]) {
+    const writes = [];
+    const host = {
+      View: class {}, props: () => ({}), checking: () => checking, window: () => ({ platform }),
+      InputState: { new: (options) => ({ ...options, on() {} }) },
+      appHome: () => "/app", home: () => "/home", exec: async () => ({ code: 1 }),
+      readTextFile: async () => "{}", writeTextFile: async (path) => writes.push(path),
+      localStorage: { getItem() {}, removeItem() {} }, freshDay: () => ({}), shared() {}, setShared() {},
+      load() {}, restorePixelHqUpdate() {}, checkPixelHqUpdate() {}, nextCommand: () => new Promise(() => {}),
+    };
+    const load = new Function(...Object.keys(host),
+      source + "\nreturn { SessionHistory, setupGeminiSessionHook, sessionContext };");
+    const sessions = load(...Object.values(host));
+    const create = new Function("sessions", ...Object.keys(host), main + "\nreturn new Agents();");
+    const view = create(sessions, ...Object.values(host));
+    for (const method of ["scan", "scanCodex", "setupOpenCode", "setupOpenCodeHp", "setupClaude",
+      "setupAntigravity", "setupCodex", "setupHermes", "announceHermes"]) view[method] = () => {};
+    const cx = { timer: { every() {} }, notify() {}, spawn(callback) { callback(cx); } };
+    view.init({}, cx);
+    await new Promise(setImmediate);
+    assert.equal(view.linkedSessions?.search.placeholder, enabled ? "Find a session" : undefined);
+    assert.deepEqual(writes, enabled ? ["/home/.gemini/settings.json"] : []);
+    if (!enabled) assert.equal(sessions.sessionContext(), null);
+  }
+});
+
+for (const platform of ["macos", "linux"]) {
+  test(`saved sessions on ${platform} focus open tabs and resume the selected provider once`, () => checkList(platform));
+}
+
+async function checkList(platform) {
   const folder = "/projects/example";
   const child = { id: "claude:child", cliId: "child", provider: "claude", title: "Child task",
     folder: folder + "/.claude/worktrees/task", available: true, terminal: "t2", children: [] };
   const parent = { ...child, id: "claude:parent", cliId: "parent", title: "Main plan",
     folder, terminal: null, children: [child] };
-  const codex = { ...parent, id: "codex:code", cliId: "code", provider: "codex", title: "Codex task", children: [] };
+  const codex = { ...parent, id: "codex:code", cliId: "code", provider: "codex", title: "Codex task",
+    folder: child.folder, children: [] };
   const gemini = { ...codex, id: "gemini:gem", cliId: "gem", provider: "gemini", title: "Gemini task" };
+  if (platform === "linux") gemini.geminiSandbox = "sandbox-exec";
   const pi = { ...codex, id: "pi:one", cliId: "one", provider: "pi", title: "Pi task",
     piCommand: "pi", sessionPath: "/saved sessions/pi/one.jsonl" };
   const omp = { ...pi, id: "pi:two", cliId: "two", piCommand: "omp", sessionPath: "/saved sessions/omp/two.jsonl" };
@@ -68,7 +107,7 @@ test("saved sessions keep child rows inline and open the selected provider once"
     run: (name, args) => calls.push({ name, args }),
     spaces: () => [{ id: "example", active: true, tabs: [] }],
     terminals: () => [{ address: "t2", state: "live" }],
-    window: () => ({ platform: "macos", visible: true }),
+    window: () => ({ platform, visible: true }),
   };
 
   const list = createList(host, () => query);
@@ -111,13 +150,13 @@ test("saved sessions keep child rows inline and open the selected provider once"
   assert.deepEqual(rows(render()), ["session-open-opencode:ses_abc"]);
   await click("session-open-opencode:ses_abc");
   assert.deepEqual(calls.map(({ name, args }) => [name, args.folder, args.argv]), [
-    ["tab.new", folder, ["/opt/tools/codex", "--no-daemon", "--profile", "work", "resume", "code"]],
-    ["tab.new", folder, ["gemini", "--resume", "gem"]],
-    ["tab.new", folder, ["pi", "--session", pi.sessionPath]],
-    ["tab.new", folder, ["omp", "--session", omp.sessionPath]],
-    ["tab.new", folder, ["opencode", "--session", "ses_abc"]],
+    ["tab.new", child.folder, ["/opt/tools/codex", "--no-daemon", "--profile", "work", "resume", "code"]],
+    ["tab.new", child.folder, ["gemini", "--resume", "gem"]],
+    ["tab.new", child.folder, ["pi", "--session", pi.sessionPath]],
+    ["tab.new", child.folder, ["omp", "--session", omp.sessionPath]],
+    ["tab.new", child.folder, ["opencode", "--session", "ses_abc"]],
   ]);
-});
+}
 
 test("the title folds the whole panel and the choice survives a restart", async () => {
   const folder = "/projects/example";

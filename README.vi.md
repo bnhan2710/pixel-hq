@@ -120,7 +120,7 @@ File của riêng nó là những file bạn đã chép vào `~/.config/herdr-ap
 | `~/.gemini/antigravity-cli/antigravity-oauth-token` | Khi đăng nhập `agy` hết hạn, lưu token đã refresh để thanh quota dùng | Không cần hoàn tác: đó vẫn là đăng nhập `agy` của bạn |
 | `~/.codex/pixel-hq-vitals.py` \* | Chép script đọc số token của Codex, mỗi lần khởi động | Gỡ Pixel HQ rồi xóa file |
 | `~/.hermes/plugins/pixel-hq-status/`, và cùng thư mục đó trong mỗi `~/.hermes/profiles/<name>/` (macOS và Linux) | Thêm và bật plugin Hermes, và thay bằng bản mới khi Pixel HQ có bản mới hơn. Thêm `HC_TERMINAL_ID` một lần vào `terminal.client_env_passthrough` trong config của Hermes. Để lại hai file đánh dấu rỗng, `.pixel-hq-status-installed` và `.pixel-hq-status-tui` | Xóa thư mục plugin và bỏ `HC_TERMINAL_ID` khỏi config. Giữ lại hai file đánh dấu: nhờ chúng Pixel HQ không thêm lại |
-| `~/.gemini/settings.json` (macOS) | Thêm hook `SessionStart` tên `pixel-hq-session-start`, trừ khi hook đã bị tắt trong file đó | Gỡ Pixel HQ rồi xóa hook. Khi Pixel HQ còn được cài, hook sẽ có lại ở lần khởi động sau |
+| `~/.gemini/settings.json` (macOS và Linux) | Thêm hook `SessionStart` tên `pixel-hq-session-start`, trừ khi hook đã bị tắt trong file đó | Gỡ Pixel HQ rồi xóa hook. Khi Pixel HQ còn được cài, hook sẽ có lại ở lần khởi động sau |
 | `~/.config/herdr-app/keys.json` | Thêm `ctrl-shift-m` cho MusicBox, nếu file đã có phím tắt và phím này còn trống | Gán `ctrl-shift-m` cho hành động khác. Nếu chỉ xóa dòng đó, nó sẽ có lại ở lần khởi động sau |
 | `~/.cache/pixel-hq/` | Giữ lịch sử, hàng đợi và log của MusicBox, client id của `agy`, và phiên Gemini CLI nào chạy ở terminal nào | Xóa thư mục |
 
@@ -155,11 +155,11 @@ Herdr không biết context của agent đầy bao nhiêu, nên mỗi agent có 
 
 - **Antigravity (`agy`):** không cần cài gì. Pixel HQ đọc file transcript cuộc trò chuyện trong `~/.gemini/antigravity-cli/brain/` (tìm hội thoại gần nhất của workspace trong `history.jsonl`) và tính số token (`input_tokens + cache_read_tokens`) so với cửa sổ context 1M token mỗi vài giây — đó là HP. SP đọc phần quota còn lại của gói từ đúng usage API mà `agy` CLI dùng (token ở `~/.gemini/antigravity-cli/antigravity-oauth-token`, tự refresh; `AGY_HOME` được tôn trọng với cài đặt lạ) và hiện ra bucket model eo hẹp nhất ([`agy-quota.py`](mods/company-agents/agy-quota.py)). macOS, Linux và Windows (SP cần `python3` hoặc `python`; script không mang credential riêng — nó đọc public OAuth pair từ chính binary `agy` đã cài và cache lại trong `~/.cache/pixel-hq/`).
 
-## Phiên đã lưu trên macOS
+## Phiên đã lưu trên macOS và Linux
 
 Khi có Python 3, mục **All sessions** ở thanh bên hiển thị các phiên Claude Code, Codex, Gemini CLI, Pi (kể cả Oh My Pi) và OpenCode đã lưu của dự án cục bộ đang mở và các Git worktree của dự án. Dùng các nút lọc theo công cụ hoặc ô **Find a session** để tìm phiên cần mở.
 
-Các phiên con đã liên kết trong Claude Desktop nằm ngay dưới phiên cha. Dùng mũi tên bên cạnh phiên cha để mở hoặc thu gọn danh sách. Bấm vào tiêu đề **All sessions** để thu gọn cả mục và nhường chỗ cho văn phòng; lựa chọn này được ghi nhớ. Bấm vào một phiên để chuyển đến tab Herdr đang mở hoặc tiếp tục hội thoại trong thư mục làm việc ban đầu.
+Chỉ trên macOS, các phiên con đã liên kết trong Claude Desktop mới hiện ngay dưới phiên cha. Dùng mũi tên bên cạnh phiên cha để mở hoặc thu gọn danh sách. Bấm vào tiêu đề **All sessions** để thu gọn cả mục và nhường chỗ cho văn phòng. Pixel HQ ghi nhớ lựa chọn này. Bấm vào một phiên để chuyển đến tab Herdr đang mở hoặc tiếp tục hội thoại trong thư mục làm việc ban đầu.
 
 ## Làm việc nhóm không giẫm chân nhau
 

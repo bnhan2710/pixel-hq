@@ -73,6 +73,7 @@ export default class NewMenu extends View {
     const machine = spaces().find(s => s.active)?.machine;
     const where = machine ?? "";
     this.agents = shared(KNOWN)?.[where] ?? [];
+    this.at = "terminal";
     this.handle = cx.focus_handle();
     this.handle.focus();
     cx.spawn(async cx => {
@@ -84,10 +85,17 @@ export default class NewMenu extends View {
       cx.notify();
     });
   }
-  row(id, icon, name, action, hint = "", enabled = true) {
+  choose(item) {
+    if (!item) return;
+    closeOverlay(props()?.overlay);
+    item.action();
+  }
+  row(id, icon, name, action, hint = "", enabled = true, selected = false) {
     const t = theme();
     return h_flex().id(id).h(31).px(9).gap(10).rounded(0).items_center().flex_none()
-      .text_color(enabled ? t.foreground : t.dim).when(enabled, el => el.hover(s => s.bg(t.selected)))
+      .text_color(enabled ? t.foreground : t.dim)
+      .when(enabled && selected, el => el.bg(t.selected))
+      .when(enabled, el => el.hover(s => s.bg(t.selected)))
       .on_click(() => { if (enabled) { closeOverlay(props().overlay); action(); } })
       .child(icon).child(div().flex_1().child(name)).child(div().text_size(11).text_color(t.dim).child(hint));
   }
@@ -97,24 +105,50 @@ export default class NewMenu extends View {
     const startAgent = agent => run("tab.new", { space: space?.id, argv: agent.run });
     const installed = this.agents.filter(a => a.installed);
     const choices = this.failed ? installed : [...installed, ...this.agents.filter(a => !a.installed).slice(0, 2)];
+    const terminalAction = () => run("tab.new", { space: space?.id });
+    const spaceAction = () => run("space.new");
+    const newWorktreeAction = () => openOverlay({ mod: "company-worktree", kind: "dialog", frame: "none", width: 460, height: 280, props: { space: space?.id, folder: panes().find(p => p.focused)?.cwd, action: "new" } });
+    const openWorktreeAction = () => openOverlay({ mod: "company-worktree", kind: "dialog", frame: "none", width: 560, height: 480, props: { space: space?.id, folder: panes().find(p => p.focused)?.cwd, action: "open" } });
+    const items = [
+      { id: "terminal", action: terminalAction },
+      ...installed.map(a => ({ id: `agent:${a.key}`, action: () => startAgent(a) })),
+      { id: "space", action: spaceAction },
+      ...(space ? [
+        { id: "worktree", action: newWorktreeAction },
+        { id: "worktree-open", action: openWorktreeAction },
+      ] : []),
+    ];
+    const found = items.findIndex(item => item.id === this.at);
+    const at = found >= 0 ? found : 0;
+    const selectedId = items[at]?.id;
     return div().relative().w_full().children(box("#45475a", "#181825", "#11111b")).child(v_flex().relative().min_h(0).w_full().h(Math.min(491, 167 + Math.max(1, choices.length + (this.failed ? 1 : 0)) * 31)).p(5).text_size(12.8)
       .id("new-menu").track_focus(this.handle)
-      .on_key_down((e) => {
-        if (e.modifiers.control || e.modifiers.platform || e.modifiers.alt) return;
-        const agent = /^[1-9]$/.test(e.key) ? installed[Number(e.key) - 1] : null;
-        if (!agent) return;
-        closeOverlay(props().overlay);
-        startAgent(agent);
+      .on_key_down((e, cx) => {
+        if (e.modifiers?.control || e.modifiers?.platform || e.modifiers?.alt) return;
+        if (e.key === "escape") {
+          closeOverlay(props()?.overlay);
+          return;
+        }
+        if (e.key === "down") this.at = items[(at + 1) % items.length].id;
+        else if (e.key === "up") this.at = items[(at + items.length - 1) % items.length].id;
+        else if (e.key === "enter") { this.choose(items[at]); return; }
+        else if (/^[1-9]$/.test(e.key)) {
+          const agent = installed[Number(e.key) - 1];
+          if (!agent) return;
+          this.choose({ action: () => startAgent(agent) });
+          return;
+        } else return;
+        cx?.notify?.();
       })
-      .child(this.row("terminal", svg("mods/company-new-menu/shell.svg").size(14), "Terminal", () => run("tab.new", { space: space?.id }), shortcut("tab.new")))
+      .child(this.row("terminal", svg("mods/company-new-menu/shell.svg").size(14), "Terminal", terminalAction, shortcut("tab.new"), true, selectedId === "terminal"))
       .child(div().px(9).pt(8).pb(4).text_size(11).text_color(t.dim).child("Start an agent"))
       .child(v_flex().flex_1().min_h(0).overflow_y_scrollbar()
         .children(choices.map((a, i) => this.row(a.key, a.tint ? svg(a.icon).size(14).text_color(t.foreground) : image(a.icon).size(14), a.name,
-          () => startAgent(a), a.installed ? (i < 9 ? String(i + 1) : "") : "not installed", a.installed)))
+          () => startAgent(a), a.installed ? (i < 9 ? String(i + 1) : "") : "not installed", a.installed, a.installed && selectedId === `agent:${a.key}`)))
         .when(this.failed || this.agents.length === 0, el => el.child(div().px(9).py(6).text_color(t.dim).child(this.failed ? "Could not check installed agents" : "Checking installed agents…"))))
       .child(div().h(1).mx(4).my(5).bg(t.border))
-      .child(this.row("space", svg("mods/company-new-menu/plus.svg").size(14), "New space", () => run("space.new"), shortcut("space.new")))
-      .child(this.row("worktree", svg("mods/company-new-menu/branch.svg").size(14), "New worktree…", () => openOverlay({ mod: "company-worktree", kind: "dialog", frame: "none", width: 460, height: 280, props: { space: space?.id, folder: panes().find(p => p.focused)?.cwd, action: "new" } }), "", Boolean(space)))
-      .child(this.row("worktree-open", svg("mods/company-new-menu/branch.svg").size(14), "Open worktree\u2026", () => openOverlay({ mod: "company-worktree", kind: "dialog", frame: "none", width: 560, height: 480, props: { space: space?.id, folder: panes().find(p => p.focused)?.cwd, action: "open" } }), "", Boolean(space))));
+      .child(this.row("space", svg("mods/company-new-menu/plus.svg").size(14), "New space", spaceAction, shortcut("space.new"), true, selectedId === "space"))
+      .child(this.row("worktree", svg("mods/company-new-menu/branch.svg").size(14), "New worktree…", newWorktreeAction, "", Boolean(space), Boolean(space) && selectedId === "worktree"))
+      .child(this.row("worktree-open", svg("mods/company-new-menu/branch.svg").size(14), "Open worktree\u2026", openWorktreeAction, "", Boolean(space), Boolean(space) && selectedId === "worktree-open")));
   }
 }

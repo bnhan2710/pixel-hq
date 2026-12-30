@@ -1,5 +1,6 @@
 """Read resumable local coding-agent sessions for one project."""
 
+import errno
 import hashlib
 import json
 import os
@@ -105,7 +106,14 @@ def project_folders(folders):
 def is_in_project(folder, roots):
     if not folder:
         return False
-    real = folder.resolve()
+    try:
+        real = folder.resolve(strict=True)
+    except RuntimeError:
+        return False
+    except OSError as error:
+        if error.errno == errno.ELOOP:
+            return False
+        real = folder.resolve()
     return any(real == root or (root != Path.home() and root in real.parents) for root in roots)
 
 

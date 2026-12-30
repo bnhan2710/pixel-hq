@@ -277,6 +277,112 @@ test("a failed history lookup is tried again on the next scan", async () => {
   assert.deepEqual(clashes((await scan(desks("/repo", "/repo-wt"), git)).snap, () => false).get("t1").files, ["shared.js"]);
 });
 
+test("a machine that answers nothing rejects, so its last good scan survives", async () => {
+  const items = [
+    { address: "v1", cwd: "/srv/a", machine: "vps" },
+    { address: "v2", cwd: "/srv/b", machine: "vps" },
+  ];
+  const offline = () => Promise.reject(new Error("ssh: connect timed out"));
+  await assert.rejects(snapshot(offline, items), /connect timed out/);
+
+  // One desk still answering is a partial scan, not an offline machine.
+  const part = await snapshot((bin, args, opts) => opts.cwd === "/srv/a"
+    ? Promise.reject(new Error("ssh: connect timed out"))
+    : Promise.resolve(ok("/srv/b\n/srv/b/.git\n")), items);
+  assert.equal(part.get("v1").top, null);
+  assert.equal(part.get("v2").top, "/srv/b");
+});
+
+test("one machine's scan keeps another machine's Git answers", async () => {
+  const gitFor = (repo, heads, base, file) => (cwd, args) => {
+    if (args[0] === "rev-parse") return ok(`${cwd}\n${repo}/.git\n`);
+    if (args[0] === "worktree") return ok(`worktree ${repo}\nHEAD ${heads[0]}\n\nworktree ${repo}-wt\nHEAD ${heads[1]}\n`);
+    if (args[0] === "merge-base") return ok(`${base}\n`);
+    if (args[0] === "diff") return ok(`${file}\0`);
+    return ok("");
+  };
+  // The two machines hold repos with the same commit names and different history.
+  const local = gitFor("/repo", ["m1", "m2"], "m0", "shared.js");
+  const remote = gitFor("/srv", ["m1", "m2"], "n0", "app.js");
+  const asked = [];
+  const exec = async (bin, args, opts) => {
+    if (["merge-base", "diff"].includes(args[0])) asked.push(opts.on ?? null);
+    return Promise.resolve((opts.on ? remote : local)(opts.cwd, args));
+  };
+  const here = desks("/repo", "/repo-wt");
+  const there = [{ address: "v1", cwd: "/srv", machine: "vps" }, { address: "v2", cwd: "/srv-wt", machine: "vps" }];
+
+  assert.deepEqual([...clashes(await snapshot(exec, here), () => false).get("t1").files], ["shared.js"]);
+  assert.equal(asked.length, 3);
+  const far = await snapshot(exec, there);
+  assert.deepEqual([...clashes(far, () => false).get("v1").files], ["app.js"], "no borrowed base from the other machine");
+  assert.equal(asked.length, 6);
+
+  asked.length = 0;
+  const again = await snapshot(exec, here);
+  assert.deepEqual(asked, [], "the remote scan kept the local answers");
+  assert.deepEqual([...clashes(again, () => false).get("t1").files], ["shared.js"]);
+});
+
+test('a machine whose ssh exits 255 counts as offline, not as a folder without Git', async () => {
+  const items = [
+    { address: "v1", cwd: "/srv/a", machine: "vps" },
+    { address: "v2", cwd: "/srv/b", machine: "vps" },
+  ];
+  // ssh reports an unreachable host by exiting 255 with the reason on stderr, and git never runs.
+  const sshDown = () => Promise.resolve({ code: 255, stdout: "", stderr: "ssh: connect to host vps port 22: Connection timed out\n" });
+  await assert.rejects(snapshot(sshDown, items), /ssh: connect to host vps/);
+});
+
+test('the Git cache follows the commits in play instead of growing with every commit', async () => {
+  const repo = "/srv/cache", wt = "/srv/cache-wt";
+  let heads = ["q1", "q2"];
+  const asked = [];
+  const exec = async (bin, args, opts) => {
+    if (args[0] === "rev-parse") return ok(`${opts.cwd}\n${repo}/.git\n`);
+    if (args[0] === "worktree") return ok(`worktree ${repo}\nHEAD ${heads[0]}\n\nworktree ${wt}\nHEAD ${heads[1]}\n`);
+    if (args[0] === "merge-base") { asked.push(args.slice(1).join(" ")); return ok("base\n"); }
+    if (args[0] === "diff") return ok("a.js\0");
+    return ok("");
+  };
+  const items = [{ address: "v1", cwd: repo, machine: "vps" }, { address: "v2", cwd: wt, machine: "vps" }];
+  await snapshot(exec, items);
+  assert.ok(asked.length > 0, "the first scan asks Git");
+
+  asked.length = 0;
+  await snapshot(exec, items);
+  assert.deepEqual(asked, [], "a second scan of the same commits answers from the cache");
+
+  heads = ["q3", "q4"];
+  await snapshot(exec, items);
+  asked.length = 0;
+  heads = ["q1", "q2"];
+  await snapshot(exec, items);
+  assert.ok(asked.length > 0, "the commits the scan stopped using are asked again, so the cache did not keep them");
+});
+
+// A repo at /srv/app without the ticket's branch; every other folder is outside Git.
+
+test("a remote machine's desks are scanned on that machine", async () => {
+  const { calls, snap } = await scan(
+    [{ address: "t1", cwd: "/repo", machine: "vps" }, { address: "t2", cwd: "/repo-wt", machine: "vps" }],
+    (cwd, args) => ok(args[0] === "rev-parse" ? `${cwd}\n/repo/.git\n` : " M shared.js\0"),
+  );
+  for (const [, , opts] of calls) assert.equal(opts.on, "vps");
+  assert.equal(snap.get("t1").machine, "vps");
+  assert.deepEqual(clashes(snap, () => false).get("t1"), { kind: "file", others: ["t2"], files: ["shared.js"] });
+});
+
+test("the same path on two machines is two folders, never a clash", async () => {
+  const { calls, snap } = await scan(
+    [{ address: "t1", cwd: "/repo", machine: "vps" }, { address: "t2", cwd: "/repo" }],
+    (cwd, args) => ok(args[0] === "rev-parse" ? `${cwd}\n/repo/.git\n` : " M shared.js\0"),
+  );
+  assert.equal(clashes(snap, () => true).size, 0);
+  assert.equal(calls.filter(([, , opts]) => opts.on === "vps").length, 1);
+  assert.equal(calls.filter(([, , opts]) => !opts.on).length, 1);
+});
+
 // A repo at /srv/app without the ticket's branch; every other folder is outside Git.
 const hireGit = (bin, args, { cwd }) => {
   if (bin === "sh") return ok("app\n");

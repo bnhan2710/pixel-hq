@@ -44,6 +44,11 @@ function commonPath(top, common) {
 async function repoPaths(exec, cwd) {
   const args = ["rev-parse", "--show-toplevel", "--path-format=absolute", "--git-common-dir"];
   const r = await exec("git", args, { cwd, timeout: 8000 });
+  // ssh exits with 255 when it cannot reach the machine, so git never ran. That is an offline machine,
+  // not a folder without Git: throwing lets snapshot keep the machine's last good answer.
+  if (r.code === 255 || /^(?:ssh|Connection|kex_exchange_identification)\b/m.test(String(r.stderr ?? ""))) {
+    throw new Error(String(r.stderr ?? "").trim() || "ssh exited with 255");
+  }
   const lines = (r.stdout ?? "").replace(/\r?\n$/, "").split(/\r?\n/);
   if (r.code === 0) {
     if (lines.length === 1) return null;
@@ -64,11 +69,13 @@ async function repoPaths(exec, cwd) {
 }
 
 // Git's answers about pairs of commits. They never change, so each is kept for as long as a desk needs it.
+// Keys carry the machine: the same commit names on two machines are two different histories, and one
+// machine's scan must not drop what another machine already learned.
 let history = new Map();
 
 // What each branch has committed since it split from each of the others: Map(top -> Map(other top -> [path])).
 // Costs one Git call when no branch has moved.
-async function committedFor(exec, common, tops, next) {
+async function committedFor(exec, common, tops, next, machine, used) {
   const heads = new Map(), out = new Map(tops.map((top) => [top, new Map()]));
   let top;
   for (const line of ((await run(exec, common, ["worktree", "list", "--porcelain"])) ?? "").split(/\r?\n/)) {
@@ -77,7 +84,7 @@ async function committedFor(exec, common, tops, next) {
     else if (line.startsWith("HEAD ") && out.has(top) && !/^0+$/.test(line.slice(5))) heads.set(top, line.slice(5));
   }
   const ask = async (...args) => {
-    const key = args.join(" ");
+    const key = machineKey(machine, args.join(" "));
     if (!next.has(key)) {
       if (history.has(key)) next.set(key, history.get(key));
       else {
@@ -87,6 +94,7 @@ async function committedFor(exec, common, tops, next) {
         next.set(key, r.stdout ?? "");
       }
     }
+    used.add(key);
     return next.get(key);
   };
   const desks = [...heads];
@@ -107,37 +115,76 @@ async function committedFor(exec, common, tops, next) {
 // Where is each desk working? items: [{ address, cwd }] -> Map(address -> { cwd, top, common, files, committed? }).
 // `top` is the worktree root and `common` identifies the repo across worktrees. Both are null outside Git.
 // Only repos shared by two or more desks need `files` for clashes(), and only those with two or more worktrees `committed`.
+// A desk's machine: every command for it runs there, or here when it has none.
+const onMachine = (exec, machine) =>
+  machine ? (cmd, args, opts = {}) => exec(cmd, args, { ...opts, on: machine }) : exec;
+
+// The same path on two machines is two different folders, so every lookup key carries the machine.
+const machineKey = (machine, value) => `${machine ?? ""}\u0000${value}`;
+const unmachine = (key) => key.split("\u0000");
+
 export async function snapshot(exec, items) {
   const desks = new Map(items.map((it) => [it.address, it]));
   const byCwd = new Map();
-  for (const { cwd } of desks.values()) if (cwd) byCwd.set(cwd, null);
-  await Promise.all([...byCwd.keys()].map(async (cwd) => {
-    byCwd.set(cwd, await repoPaths(exec, cwd).catch(() => null));
+  for (const { cwd, machine } of desks.values()) if (cwd) byCwd.set(machineKey(machine, cwd), null);
+  // A machine that answered nothing at all is offline, not empty: reject so the caller keeps its last
+  // good answer instead of replacing it with desks that carry no warnings. Locally a failure is just
+  // Git missing or a folder that is gone, which is a plain "not a repo".
+  const failures = new Map();
+  await Promise.all([...byCwd.keys()].map(async (key) => {
+    const [machine, cwd] = unmachine(key);
+    try {
+      byCwd.set(key, await repoPaths(onMachine(exec, machine || undefined), cwd));
+    } catch (error) {
+      byCwd.set(key, null);
+      if (machine) failures.set(machine, [...(failures.get(machine) ?? []), error]);
+    }
   }));
+  for (const [machine, errors] of failures) {
+    const desksHere = [...byCwd.keys()].filter((key) => unmachine(key)[0] === machine).length;
+    if (errors.length === desksHere) throw errors[0];
+  }
 
   const commonCounts = new Map();
-  for (const { cwd } of desks.values()) {
-    const common = byCwd.get(cwd)?.common;
-    if (common) commonCounts.set(common, (commonCounts.get(common) ?? 0) + 1);
+  for (const { cwd, machine } of desks.values()) {
+    const common = byCwd.get(machineKey(machine, cwd))?.common;
+    if (common) {
+      const key = machineKey(machine, common);
+      commonCounts.set(key, (commonCounts.get(key) ?? 0) + 1);
+    }
   }
   const byTop = new Map(), topsOf = new Map();
-  for (const repo of byCwd.values()) {
-    if (!repo || commonCounts.get(repo.common) < 2) continue;
-    byTop.set(repo.top, null);
-    topsOf.set(repo.common, (topsOf.get(repo.common) ?? new Set()).add(repo.top));
+  for (const { cwd, machine } of desks.values()) {
+    const repo = byCwd.get(machineKey(machine, cwd));
+    if (!repo || commonCounts.get(machineKey(machine, repo.common)) < 2) continue;
+    byTop.set(machineKey(machine, repo.top), null);
+    const key = machineKey(machine, repo.common);
+    topsOf.set(key, (topsOf.get(key) ?? new Set()).add(machineKey(machine, repo.top)));
   }
-  const committed = new Map(), next = new Map();
+  const committed = new Map(), next = new Map(history);
+  // Answers the machines in this scan still use. Everything else about them is dropped at the end, so the
+  // cache follows the commits in play instead of growing with every commit the desks ever had.
+  const used = new Set();
+  const scanned = new Set([...desks.values()].map(({ machine }) => machine ?? ""));
   await Promise.all([
-    ...[...byTop.keys()].map(async (top) => { byTop.set(top, await statusFor(exec, top)); }),
-    ...[...topsOf].filter(([, tops]) => tops.size > 1).map(async ([common, tops]) => {
-      for (const [top, files] of await committedFor(exec, common, [...tops], next)) committed.set(top, files);
+    ...[...byTop.keys()].map(async (key) => {
+      const [machine, top] = unmachine(key);
+      byTop.set(key, await statusFor(onMachine(exec, machine || undefined), top));
+    }),
+    ...[...topsOf].filter(([, tops]) => tops.size > 1).map(async ([commonKey, tops]) => {
+      const [machine, common] = unmachine(commonKey);
+      const execOn = onMachine(exec, machine || undefined);
+      for (const [top, files] of await committedFor(execOn, common, [...tops].map((top) => unmachine(top)[1]), next, machine, used)) {
+        committed.set(machineKey(machine, top), files);
+      }
     }),
   ]);
-  history = next;
+  history = new Map([...next].filter(([key]) => used.has(key) || !scanned.has(unmachine(key)[0])));
 
-  return new Map([...desks].map(([address, { cwd }]) => {
-    const { top, common } = byCwd.get(cwd) ?? { top: null, common: null };
-    return [address, { cwd, top, common, files: new Set(byTop.get(top)), ...(committed.has(top) && { committed: committed.get(top) }) }];
+  return new Map([...desks].map(([address, { cwd, machine }]) => {
+    const { top, common } = byCwd.get(machineKey(machine, cwd)) ?? { top: null, common: null };
+    const key = machineKey(machine, top);
+    return [address, { cwd, ...(machine ? { machine } : {}), top, common, files: new Set(byTop.get(key)), ...(committed.has(key) && { committed: committed.get(key) }) }];
   }));
 }
 
@@ -159,13 +206,15 @@ export function clashes(snap, isWorking) {
   for (let i = 0; i < addrs.length; i++) {
     for (let j = i + 1; j < addrs.length; j++) {
       const [a, b] = [addrs[i], addrs[j]], A = snap.get(a), B = snap.get(b);
+      // Desks on two machines never clash: the same path there is not the same repo.
+      const sameMachine = (A.machine ?? null) === (B.machine ?? null);
       if (A.top && B.top) {
-        if (A.common !== B.common) continue;
+        if (!sameMachine || A.common !== B.common) continue;
         if (A.top === B.top) { if (isWorking(a) && isWorking(b)) note(a, b, "folder", [...A.files].filter((f) => B.files.has(f))); continue; }
         const theirs = new Set([...B.files, ...(B.committed?.get(A.top) ?? [])]);
         const hit = [...new Set([...A.files, ...(A.committed?.get(B.top) ?? [])])].filter((f) => theirs.has(f));
         if (hit.length) note(a, b, "file", hit);
-      } else if (!A.top && !B.top && A.cwd && A.cwd === B.cwd && isWorking(a) && isWorking(b)) note(a, b, "folder", []);
+      } else if (sameMachine && !A.top && !B.top && A.cwd && A.cwd === B.cwd && isWorking(a) && isWorking(b)) note(a, b, "folder", []);
     }
   }
   return out;
@@ -210,4 +259,3 @@ export function agentTaskArgv(run, key = "") {
   }
   return base;
 }
-

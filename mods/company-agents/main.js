@@ -10,6 +10,9 @@ import { scene, sceneLayout, yHorizon } from "./scene.js";
 import { Editor } from "./editor.js";
 import { checkPixelHqUpdate, executePixelHqUpdate, getPixelHqChangelog, readInstalledRelease, restorePixelHqUpdate } from "./updater.js";
 import { snapshot, clashes, hire, agentTaskArgv } from "./crew.js";
+
+// How often the desks on another machine are re-read. Each pass runs git over ssh, so this is slower than the local scan.
+const REMOTE_SCAN_MS = 60000;
 import { openFigures, find, box, narrow, toggleSidebar, leadPanes, title, RANK, kidStatus, sortOf, SECTION, SECTION_STATUS, activityAll, blockedSubAgents, dayKey, freshDay, duration, modelOf, vitalsTip, vitalsBars, progOf, CODEX_VITALS_PY, agyTranscriptVitals } from "./helpers.js";
 import { setupOpenCode, setupOpenCodeHp, setupHermes, announceHermes, setupClaude, setupAntigravity, setupCodex } from "./integrations.js";
 import { openHire, doHire } from "./hire.js";
@@ -387,16 +390,42 @@ export default class Agents extends View {
     if (this.scanning) return;
     this.scanning = true;
     try {
-      const remote = new Set(spaces().filter((x) => x.machine).map((x) => x.id));
+      const machineOf = new Map(spaces().filter((s) => s.machine).map((s) => [s.id, s.machine]));
       const paneBy = new Map(panes().map((p) => [p.pane, p]));
-      const ags = agents().filter((a) => !remote.has(a.space));
-      const snap = await snapshot(exec, ags.map((a) => ({ address: a.address, cwd: paneBy.get(a.pane)?.cwd })).filter((i) => i.cwd));
-      const status = new Map(ags.map((a) => [a.address, a.status]));
-      const next = clashes(snap, (addr) => status.get(addr) === "working");
-      const sig = JSON.stringify([...next].map(([k, v]) => [k, v.kind, v.others, v.files]));
-      if (sig !== this.clashSig) { this.clashSig = sig; this.clash = next; cx.notify(); }
+      const items = agents()
+        .map((a) => ({ address: a.address, cwd: paneBy.get(a.pane)?.cwd, machine: machineOf.get(a.space) }))
+        .filter((i) => i.cwd);
+      this.statusOf = new Map(agents().map((a) => [a.address, a.status]));
+
+      // Desks here are re-read every pass; a machine over ssh is asked every REMOTE_SCAN_MS, on its own,
+      // so a slow or offline one neither delays the local answer nor clears the warnings it already had.
+      const local = items.filter((i) => !i.machine);
+      const localSnap = await snapshot(exec, local);
+      const keep = new Set(local.map((i) => i.address));
+      this.desks = new Map([...(this.desks ?? [])].filter(([address, desk]) => desk.machine || keep.has(address)));
+      for (const [address, desk] of localSnap) this.desks.set(address, desk);
+      this.publishClashes(cx);
+
+      const now = Date.now();
+      this.remoteAt = this.remoteAt ?? new Map();
+      for (const machine of new Set(items.filter((i) => i.machine).map((i) => i.machine))) {
+        if (now - (this.remoteAt.get(machine) ?? 0) < REMOTE_SCAN_MS) continue;
+        this.remoteAt.set(machine, now);
+        const list = items.filter((i) => i.machine === machine);
+        snapshot(exec, list).then((part) => {
+          for (const [address, desk] of this.desks) if (desk.machine === machine && !part.has(address)) this.desks.delete(address);
+          for (const [address, desk] of part) this.desks.set(address, desk);
+          this.publishClashes(cx);
+        }).catch(() => { /* offline or slow: keep this machine's last answer */ });
+      }
     } catch { /* git missing or a folder vanished: keep the last answer */ }
     this.scanning = false;
+  }
+
+  publishClashes(cx) {
+    const next = clashes(this.desks, (addr) => this.statusOf?.get(addr) === "working");
+    const sig = JSON.stringify([...next].map(([k, v]) => [k, v.kind, v.others, v.files]));
+    if (sig !== this.clashSig) { this.clashSig = sig; this.clash = next; cx.notify(); }
   }
 
   async scanCodex(cx) {

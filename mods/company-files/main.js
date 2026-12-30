@@ -1,7 +1,7 @@
 // A lazy file browser for the focused pane's folder, with bounded read-only previews.
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, Editor, EditorState } from "gpui-base";
-import { spaces, panes, focused, exec, readTextFile, watchFolder, theme, settings, window, props } from "herdr";
+import { spaces, panes, focused, exec, readTextFile, watchFolder, theme, settings, window, props, openOverlay } from "herdr";
 
 const notch = (c, [l, r, t, b]) => [
   div().absolute().left(l + 2).right(r + 2).top(t).bottom(b).bg(c),
@@ -67,6 +67,14 @@ const key = () => JSON.stringify(location());
 const under = (root, path) => `${root.endsWith("/") ? root : root + "/"}${path}`;
 const LANG = { ts: "js", tsx: "js", mts: "js", cts: "js", jsx: "js", mjs: "js", toml: "yaml", jsonc: "json", svelte: "html", vue: "html" };
 const PER_FOLDER = 500, TOTAL = 5000;
+
+function filePaths(root, path) {
+  if (/^[a-z]:[\\/]|^\\\\/i.test(root)) {
+    const relative = path.replace(/\//g, "\\");
+    return { full: root.replace(/\//g, "\\").replace(/\\+$/, "") + "\\" + relative, relative };
+  }
+  return { full: under(root, path), relative: path };
+}
 
 async function directory(path, on) {
   const windowsDirectory = async () => {
@@ -266,6 +274,10 @@ export default class Files extends View {
       if (out.length >= TOTAL) break;
       const path = prefix ? `${prefix}/${entry.name}` : entry.name, open = this.folders.has(path), mark = this.marks[under(this.root, path)];
       out.push(h_flex().id(`file-${path}`).h(28).flex_none().pl(8 + depth * 18).pr(8).gap(7).items_center().rounded(0).cursor_pointer().hover(s => s.bg(t.hover))
+        .on_mouse_down("right", (_e, cx) => {
+          cx.stop_propagation();
+          openOverlay({ mod: "company-menu", kind: "popup", frame: "none", width: 200, props: { tab: "file", target: filePaths(this.root, path) } });
+        })
         .on_click((_e, cx) => entry.dir ? this.toggle(path, cx) : this.show(path, cx))
         .child(entry.dir ? svg(`mods/company-files/chevron-${open ? "down" : "right"}.svg`).size(12).flex_none().text_color(t.dim) : div().w(12).flex_none())
         .child(svg(`mods/company-files/${entry.dir ? "folder" : "file"}.svg`).size(14).flex_none().text_color(t.muted))

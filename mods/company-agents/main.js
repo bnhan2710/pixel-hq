@@ -63,7 +63,7 @@ export default class Agents extends View {
     // Made here, not in the task below: an input state created inside a task is released when it ends.
     const sessionSearch = InputState.new({ placeholder: "Find a session" });
     sessionSearch.on("change", (_e, cx) => cx.notify());
-    if (!checking() && window()?.platform === "macos") cx.spawn(async (cx) => {
+    if (!checking() && ["macos", "linux"].includes(window()?.platform)) cx.spawn(async (cx) => {
       // Older updaters may fall back to a file list that predates this optional panel.
       const linked = await import("./linked-sessions.js").catch(() => null);
       if (!linked) return;

@@ -3,7 +3,11 @@
 import hashlib
 import importlib.util
 import json
+import os
 import re
+import shutil
+import subprocess
+import sys
 import tempfile
 import unittest
 from collections import Counter
@@ -75,6 +79,45 @@ class SessionHistoryTest(unittest.TestCase):
                 {"folders": [str(folder or self.project)], "focused": focused, "live": live or []}, self.home
             )
 
+    def check_sibling_worktree(self, sibling):
+        self.claude_log(PARENT, self.project)
+        self.claude_log(CHILD, sibling)
+        self.claude_log(OUTSIDE, self.other_project)
+        for folder in (self.project, sibling):
+            rows = self.history(folder)
+            self.assertEqual({row["cliId"]: row["folder"] for row in rows},
+                             {PARENT: str(self.project), CHILD: str(sibling)})
+
+    @patch.object(scanner.sys, "platform", "linux")
+    def test_linux_scans_sibling_worktrees_from_either_folder(self):
+        sibling = self.home / "sibling-worktree"
+        sibling.mkdir()
+        with patch.object(scanner.subprocess, "run") as git:
+            git.return_value.returncode = 0
+            git.return_value.stdout = "".join(
+                f"worktree {folder}\0HEAD {'0' * 40}\0branch refs/heads/{branch}\0\0"
+                for folder, branch in ((self.project, "main"), (sibling, "topic"))
+            )
+            self.check_sibling_worktree(sibling)
+            self.assertEqual([call.args[0] for call in git.call_args_list], [
+                ["git", "-C", str(folder), "worktree", "list", "--porcelain", "-z"]
+                for folder in (self.project, sibling)
+            ])
+
+    @unittest.skipUnless(shutil.which("git"), "requires git")
+    @patch.object(scanner.sys, "platform", "linux")
+    def test_linux_scans_real_git_worktrees_from_either_folder(self):
+        sibling = self.home / "sibling-worktree"
+        env = {"HOME": str(self.home), "PATH": os.environ["PATH"], "GIT_CONFIG_NOSYSTEM": "1"}
+        with patch.dict(os.environ, env, clear=True):
+            subprocess.run(["git", "init", "-q", str(self.project)], check=True)
+            subprocess.run(["git", "-C", str(self.project), "-c", "user.name=test", "-c", "user.email=test@example.com",
+                            "-c", "commit.gpgsign=false", "commit", "-q", "--allow-empty", "-m", "init"], check=True)
+            subprocess.run(["git", "-C", str(self.project), "worktree", "add", "-q", "-b", "topic", str(sibling)],
+                           check=True)
+            self.check_sibling_worktree(sibling)
+
+    @patch.object(scanner.sys, "platform", "darwin")
     def test_unified_sources_link_children_and_preserve_worktrees(self):
         self.claude_log(PARENT, self.project)
         self.claude_log(CHILD, self.worktree)
@@ -106,6 +149,7 @@ class SessionHistoryTest(unittest.TestCase):
         self.assertEqual(by_id[GEMINI]["title"], "Gemini title")
         self.assertEqual(by_id[LEGACY_GEMINI]["title"], "Legacy Gemini")
 
+    @patch.object(scanner.sys, "platform", "darwin")
     def test_missing_parent_transcript_keeps_family_visible(self):
         self.claude_log(CHILD, self.worktree, name="duplicate-a")
         self.claude_log(CHILD, self.worktree, name="duplicate-b")
@@ -120,6 +164,7 @@ class SessionHistoryTest(unittest.TestCase):
         self.assertFalse(child["available"])
         self.assertEqual(child["children"], [])
 
+    @patch.object(scanner.sys, "platform", "darwin")
     def test_claude_uses_the_newest_title_across_read_windows(self):
         path = self.claude_log(PARENT, self.project)
         self.save(
@@ -148,6 +193,154 @@ class SessionHistoryTest(unittest.TestCase):
         read_events.assert_not_called()
         self.assertEqual(row["title"], "Saved Codex title")
 
+    @patch.object(scanner.sys, "platform", "darwin")
+    def test_darwin_codex_finds_the_open_rollout_with_lsof(self):
+        rollout = self.codex_log(CODEX, self.project)
+        rows = list(scanner.codex_rows(self.codex, {self.project}))
+        term = {"address": "t1", "provider": "codex", "pid": 42, "argv": ["codex"]}
+        with patch.object(scanner.shutil, "which", return_value="/usr/sbin/lsof"), \
+                patch.object(scanner.subprocess, "run") as run, \
+                patch.object(scanner, "proc_files", side_effect=AssertionError):
+            run.return_value.stdout = f"p42\nf3\nn{rollout}\n"
+            live = scanner.running_sessions([term], rows, self.claude, None, self.home)
+            self.assertEqual(live, {f"codex:{CODEX}": "t1"})
+            self.assertEqual(run.call_args.args[0], ["/usr/sbin/lsof", "-a", "-p", "42", "-Fn"])
+
+    @patch.object(scanner.sys, "platform", "linux")
+    def test_linux_codex_matches_only_the_open_rollout(self):
+        rollout = self.codex_log(CODEX, self.project)
+        other = self.claude_log(PARENT, self.project)
+        rows = [*scanner.codex_rows(self.codex, {self.project}),
+                *scanner.claude_rows(self.claude, None, {self.project})]
+        proc = self.home / "proc"
+        fds = proc / "42/fd"
+        fds.mkdir(parents=True)
+        for fd, target in enumerate(("socket:[1]", "pipe:[2]", "anon_inode:[eventpoll]", other,
+                                     f"{rollout} (deleted)")):
+            (fds / str(fd)).symlink_to(target)
+        (fds / "5").touch()
+        (fds / "not-an-fd").symlink_to(rollout)
+
+        def live(pid):
+            term = {"address": "t1", "provider": "codex", "pid": pid}
+            return scanner.running_sessions([term], rows, self.claude, None, self.home)
+
+        with patch.object(scanner, "PROC_ROOT", proc), patch.object(scanner.subprocess, "run") as run, \
+                patch.object(Path, "resolve", side_effect=AssertionError), \
+                patch.object(Path, "read_text", side_effect=AssertionError):
+            self.assertEqual(live(42), {})
+            self.assertEqual(live(43), {})
+            (fds / "6").symlink_to(rollout)
+            self.assertEqual(live(42), {f"codex:{CODEX}": "t1"})
+            with patch.object(os, "readlink", side_effect=PermissionError):
+                self.assertEqual(live(42), {})
+            with patch.object(os, "scandir", side_effect=PermissionError) as scan:
+                self.assertEqual(live(42), {})
+                scan.reset_mock()
+                for pid in (True, False, 0, -1, "42", None):
+                    self.assertEqual(live(pid), {})
+                scan.assert_not_called()
+            run.assert_not_called()
+
+    @patch.object(scanner.sys, "platform", "linux")
+    def test_linux_codex_selects_the_only_writable_rollout_in_either_order(self):
+        a = self.codex_log(OUTSIDE, self.project)
+        b = self.codex_log(CODEX, self.project)
+        rows = list(scanner.codex_rows(self.codex, {self.project}))
+        term = {"address": "t1", "provider": "codex", "pid": 42}
+        folder = self.home / "proc/42"
+        fds = folder / "fd"
+        info = folder / "fdinfo"
+        fds.mkdir(parents=True)
+        info.mkdir()
+        (fds / "3").symlink_to(a)
+        (fds / "4").symlink_to(b)
+        with os.scandir(fds) as entries:
+            pair = list(entries)
+
+        def live():
+            return scanner.running_sessions([term], rows, self.claude, None, self.home)
+
+        expected = {f"codex:{CODEX}": "t1"}
+        with patch.object(scanner, "PROC_ROOT", folder.parent), patch.object(scanner.subprocess, "run") as run:
+            with patch.object(Path, "read_text", side_effect=AssertionError):
+                with patch.object(os, "readlink", side_effect=[FileNotFoundError, str(b)]):
+                    self.assertEqual(live(), expected)
+                with patch.object(os, "readlink", return_value=str(b)):
+                    self.assertEqual(live(), expected)
+
+            (info / "3").write_text("flags: 0100000")
+            (info / "4").write_text("flags: 0100001")
+            for order in (pair, pair[::-1]):
+                with patch.object(os, "scandir") as scan:
+                    scan.return_value.__enter__.return_value = order
+                    self.assertEqual(live(), expected)
+
+            (info / "3").write_bytes(b"\xff")
+            self.assertEqual(live(), expected)
+            (info / "3").unlink()
+            self.assertEqual(live(), expected)
+            (info / "3").write_text("flags: 0100002")
+            self.assertEqual(live(), {})
+            (info / "3").write_text("flags: 0100000")
+            (info / "4").write_text("flags: 0100000")
+            self.assertEqual(live(), {})
+
+            modes = scanner.proc_fd_modes
+
+            def reuse(path):
+                if path.name == "4":
+                    (fds / "4").unlink()
+                    (fds / "4").symlink_to(self.home / "other.log")
+                return modes(path)
+
+            (info / "4").write_text("flags: 0100001")
+            with patch.object(scanner, "proc_fd_modes", reuse):
+                self.assertEqual(live(), {})
+            run.assert_not_called()
+
+    @patch.object(scanner.sys, "platform", "linux")
+    def test_linux_codex_counts_unique_writers_with_matching_inodes(self):
+        a = self.codex_log(CODEX, self.project)
+        b = self.codex_log(OUTSIDE, self.project)
+        other = self.home / "other.log"
+        other.touch()
+        rows = list(scanner.codex_rows(self.codex, {self.project}))
+        term = {"address": "t1", "provider": "codex", "pid": 42}
+        folder = self.home / "proc/42"
+        fds = folder / "fd"
+        info = folder / "fdinfo"
+        fds.mkdir(parents=True)
+        info.mkdir()
+        (fds / "5").symlink_to(a)
+        (fds / "6").symlink_to(b)
+        (info / "5").write_text(f"flags: 01\nino: {a.stat().st_ino}\n")
+        with patch.object(scanner, "PROC_ROOT", folder.parent), patch.object(scanner.subprocess, "run") as run:
+            for inode in (other.stat().st_ino, "bad"):
+                with self.subTest(inode=inode):
+                    (info / "6").write_text(f"flags: 01\nino: {inode}\n")
+                    live = scanner.running_sessions([term], rows, self.claude, None, self.home)
+                    self.assertEqual(live, {f"codex:{CODEX}": "t1"})
+
+            (info / "5").write_text(f"flags: 00\nino: {a.stat().st_ino}\n")
+            (fds / "7").symlink_to(b)
+            for fd in ("6", "7"):
+                (info / fd).write_text(f"flags: 01\nino: {b.stat().st_ino}\n")
+            live = scanner.running_sessions([term], rows, self.claude, None, self.home)
+            self.assertEqual(live, {f"codex:{OUTSIDE}": "t1"})
+            run.assert_not_called()
+
+    if sys.platform.startswith("linux"):
+        def test_open_codex_rollout_in_proc(self):
+            rollout = self.codex_log(CODEX, self.project)
+            rows = list(scanner.codex_rows(self.codex, {self.project}))
+            term = {"address": "t1", "provider": "codex", "pid": os.getpid()}
+            with patch.object(scanner.subprocess, "run") as run, rollout.open("rb"):
+                live = scanner.running_sessions([term], rows, self.claude, None, self.home)
+                self.assertEqual(live, {f"codex:{CODEX}": "t1"})
+                run.assert_not_called()
+
+    @patch.object(scanner.sys, "platform", "darwin")
     def test_unreadable_gemini_store_keeps_other_providers_and_seatbelt_history(self):
         self.claude_log(PARENT, self.project)
         self.codex_log(CODEX, self.project)
@@ -205,13 +398,33 @@ class SessionHistoryTest(unittest.TestCase):
         self.assertEqual(Counter(walk(roots)), Counter(entries.keys()))
         self.assertEqual(roots[0]["id"], "parent")
 
-    def test_pi_and_opencode_scan_and_match_the_explicitly_resumed_tab(self):
+    def pi_and_opencode_logs(self):
         path = self.home / ".pi/agent/sessions/project/pi session.jsonl"
         self.save(path, {"type": "session", "id": PARENT, "cwd": str(self.project)})
         self.save(self.home / ".omp/agent/sessions/project/omp.jsonl",
                   {"type": "session", "id": PARENT, "cwd": str(self.project)})
         self.save(self.home / ".local/share/opencode/storage/session/global/ses_ABC.json",
                   {"id": "ses_ABC", "title": "OpenCode task", "directory": str(self.project)})
+        return path
+
+    @patch.object(scanner.sys, "platform", "linux")
+    def test_linux_lists_cli_histories_without_desktop_links_or_seatbelt(self):
+        self.claude_log(PARENT, self.project)
+        self.claude_log(CHILD, self.worktree)
+        self.codex_log(CODEX, self.project)
+        self.gemini_log(self.gemini, GEMINI)
+        self.gemini_log(self.home / ".cache/.gemini", LEGACY_GEMINI)
+        self.pi_and_opencode_logs()
+        with patch.dict(os.environ, {"XDG_DATA_HOME": "", "OPENCODE_DB": ""}):
+            rows = {row["id"]: row for row in self.history()}
+        self.assertEqual(set(rows), {f"claude:{PARENT}", f"claude:{CHILD}", f"codex:{CODEX}",
+                                     f"gemini:{GEMINI}", f"pi:{PARENT}", f"pi:omp:{PARENT}", "opencode:ses_ABC"})
+        self.assertEqual(rows[f"claude:{CHILD}"]["folder"], str(self.worktree))
+        self.assertEqual(rows[f"claude:{PARENT}"]["title"], "Claude session")
+        self.assertNotIn("geminiSandbox", rows[f"gemini:{GEMINI}"])
+
+    def test_pi_and_opencode_scan_and_match_the_explicitly_resumed_tab(self):
+        path = self.pi_and_opencode_logs()
         live = [
             {"provider": "pi", "address": "t1", "argv": ["pi", "--session", str(path)]},
             {"provider": "opencode", "address": "t2", "argv": ["opencode", "-s", "ses_ABC"]},

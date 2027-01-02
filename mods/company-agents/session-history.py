@@ -18,6 +18,7 @@ from pathlib import Path
 from uuid import UUID
 
 READ_BYTES = 262144
+PROC_ROOT = Path("/proc")
 
 
 def read_json(path):
@@ -168,7 +169,7 @@ def make_row(provider, cli_id, folder, title, path=None, updated=None, parent_id
 def claude_rows(config, desktop_dir, roots):
     projects = config / "projects"
     aliases = {re.sub(r"[^A-Za-z0-9]", "-", str(root)): root for root in roots}
-    records = records_under(desktop_dir)
+    records = records_under(desktop_dir) if desktop_dir is not None else {}
     desktop = {key: record for key, record in records.items()
                if not record["archived"] and (is_in_project(record["folder"], roots)
                                               or is_in_project(record["origin"], roots))}
@@ -555,6 +556,101 @@ def omp_xdg_root(variable, default):
     return base / "omp" if base and (base / "omp").is_dir() else default
 
 
+def proc_files(pid):
+    if not (isinstance(pid, int) and not isinstance(pid, bool) and pid > 0):
+        return
+    process = PROC_ROOT / str(pid)
+    try:
+        with os.scandir(process / "fd") as entries:
+            for entry in entries:
+                if not entry.name.isdigit():
+                    continue
+                try:
+                    name = os.readlink(entry.path)
+                except OSError:
+                    continue
+                if name.startswith("/"):
+                    yield name, entry.path, process / "fdinfo" / entry.name
+    except OSError:
+        return
+
+
+def proc_fd_modes(path):
+    writable = locked = False
+    inode = None
+    for line in path.read_text(encoding="ascii").splitlines():
+        field, _, value = line.partition(":")
+        if field == "flags":
+            flags = value.strip()
+            writable = bool(re.fullmatch(r"[0-7]+", flags)) and (int(flags, 8) & 3) in (1, 2)
+        elif field == "ino":
+            raw = value.strip()
+            if not raw.isdigit():
+                raise ValueError("Invalid fdinfo inode")
+            inode = int(raw)
+        elif field == "lock":
+            parts = value.split()
+            if (len(parts) >= 8 and parts[1] in ("FLOCK", "POSIX", "OFDLCK")
+                    and parts[3] == "WRITE" and parts[6] == "0" and parts[7] == "EOF"):
+                locked = True
+    return writable, locked, inode
+
+
+def proc_fd_matches(name, fd_path, inode):
+    # The same path can reappear on the descriptor after fdinfo was read for another file.
+    return os.readlink(fd_path) == name and (inode is None or os.stat(name).st_ino == inode)
+
+
+def proc_codex_session(pid, logs):
+    matches = []
+    for name, fd_path, info_path in proc_files(pid):
+        key = logs.get(name)
+        if key and key.startswith("codex:"):
+            matches.append((key, name, fd_path, info_path))
+    keys = {key for key, *_ in matches}
+    if len(keys) < 2:
+        return next(iter(keys), None)
+
+    # Codex can read other rollouts while writing the current one.
+    writers = set()
+    for key, name, fd_path, info_path in matches:
+        try:
+            writable, _, inode = proc_fd_modes(info_path)
+            if proc_fd_matches(name, fd_path, inode) and writable:
+                writers.add(key)
+        except (OSError, ValueError):
+            continue
+    return writers.pop() if len(writers) == 1 else None
+
+
+def proc_pi_session(provider, pid, sessions, home):
+    owner_dirs = set()
+    if provider == "omp":
+        owners = omp_xdg_root("XDG_STATE_HOME", home / ".omp") / "run/session-owners"
+        owner_dirs.add(owners)
+        try:
+            owner_dirs.add(owners.resolve())
+        except (OSError, RuntimeError):
+            pass
+    matches = set()
+    for name, fd_path, info_path in proc_files(pid):
+        key = sessions.get((provider, name))
+        owner = provider == "omp" and not name.endswith(" (deleted)") and Path(name).parent in owner_dirs
+        if not key and not owner:
+            continue
+        try:
+            writable, locked, inode = proc_fd_modes(info_path)
+            if not proc_fd_matches(name, fd_path, inode):
+                continue
+        except (OSError, ValueError):
+            continue
+        if owner and locked:
+            matches.add(sessions.get((provider, Path(name).name)))
+        elif key and writable:
+            matches.add(key)
+    return matches.pop() if len(matches) == 1 else None
+
+
 def pi_live_session(provider, pid, sessions, lsof, home):
     if not isinstance(pid, int) or pid <= 0:
         return None
@@ -586,7 +682,8 @@ def running_sessions(terminals, rows, claude_config, focused, gemini_home, home=
     pi_sessions = {(row["piCommand"], value): row["id"] for row in rows if row["provider"] == "pi"
                    for value in (row["sessionPath"], row["cliId"])}
     available = {row["id"] for row in rows}
-    lsof = shutil.which("lsof") or "/usr/sbin/lsof"
+    linux = sys.platform.startswith("linux")
+    lsof = None if linux else shutil.which("lsof") or "/usr/sbin/lsof"
 
     def lookup(term):
         provider = term.get("provider")
@@ -607,7 +704,10 @@ def running_sessions(terminals, rows, claude_config, focused, gemini_home, home=
             if isinstance(value, str):
                 key = f"opencode:{value}" if provider == "opencode" else pi_sessions.get((provider, value))
             if key is None and provider in ("pi", "omp") and pi_sessions:
-                key = pi_live_session(provider, pid, pi_sessions, lsof, home or Path.home())
+                if linux:
+                    key = proc_pi_session(provider, pid, pi_sessions, home or Path.home())
+                else:
+                    key = pi_live_session(provider, pid, pi_sessions, lsof, home or Path.home())
             return (key, address) if key in available else None
 
         def identity(value):
@@ -627,6 +727,9 @@ def running_sessions(terminals, rows, claude_config, focused, gemini_home, home=
             return key, address
 
         if isinstance(pid, int) and provider == "codex":
+            if linux:
+                key = proc_codex_session(pid, logs)
+                return (key, address) if key else None
             try:
                 opened = subprocess.run(
                     [lsof, "-a", "-p", str(pid), "-Fn"], capture_output=True, text=True, timeout=1.25
@@ -691,14 +794,15 @@ def load_sessions(request, home):
     claude = Path(os.environ.get("CLAUDE_CONFIG_DIR") or home / ".claude").expanduser()
     codex = Path(os.environ.get("CODEX_HOME") or home / ".codex").expanduser()
     gemini_home = gemini_home_folder(home)
-    desktop = home / "Library/Application Support/Claude/claude-code-sessions"
+    macos = sys.platform == "darwin"
+    desktop = home / "Library/Application Support/Claude/claude-code-sessions" if macos else None
     xdg_data = Path(os.environ.get("XDG_DATA_HOME") or home / ".local/share").expanduser()
     rows = {}
     providers = (
         claude_rows(claude, desktop, roots),
         codex_rows(codex, roots),
         gemini_rows(gemini_home / ".gemini", roots),
-        gemini_rows(gemini_home / ".cache/.gemini", roots, sandbox="sandbox-exec"),
+        gemini_rows(gemini_home / ".cache/.gemini", roots, sandbox="sandbox-exec") if macos else (),
         pi_rows(home / ".pi/agent/sessions", roots),
         pi_rows(omp_xdg_root("XDG_DATA_HOME", home / ".omp/agent") / "sessions", roots, "omp"),
         opencode_rows(xdg_data / "opencode", roots),

@@ -22,7 +22,7 @@ function providerOf(agent) {
 }
 
 function sessionContext() {
-  if (checking() || window()?.platform !== "macos") return null;
+  if (checking() || !["macos", "linux"].includes(window()?.platform)) return null;
   const space = spaces().find((item) => item.active && !item.machine);
   if (!space) return null;
 
@@ -219,7 +219,9 @@ export class SessionHistory {
           notify({ title: TITLE, body: "A Gemini terminal in this project has no session ID. Restart it after enabling the Pixel HQ SessionStart hook." });
           return;
         }
-        if (row.geminiSandbox === "sandbox-exec") argv = ["env", "GEMINI_SANDBOX=sandbox-exec", ...argv];
+        if (window()?.platform === "macos" && row.geminiSandbox === "sandbox-exec") {
+          argv = ["env", "GEMINI_SANDBOX=sandbox-exec", ...argv];
+        }
       }
       if (!row.available || this.opening.get(row.id) !== started || sessionContext()?.scope !== request.scope) return;
       run("tab.new", { space: request.space, name: row.title, folder: row.folder, argv });

@@ -1,5 +1,5 @@
 // Context menus (Herdr's items). Opened as a popup with
-// props { tab: "pane" | "tab" | "space" | "global", target }.
+// props { tab: "pane" | "tab" | "space" | "file" | "global", target }.
 // ↑/↓ move, Enter runs, Esc closes. An item is [label, command, args];
 // a command "worktree" opens the worktree dialog instead.
 
@@ -35,6 +35,11 @@ function items(p, git) {
   p = p ?? {};
   const tg = p.target ?? {};
   switch (p.tab) {
+    case "file":
+      return [
+        ["Copy path", "copy", { text: tg.full }],
+        ["Copy relative path", "copy", { text: tg.relative }],
+      ];
     case "pane": {
       // A kept sub-agent can go back under its parent, still running.
       const all = terminals();
@@ -90,9 +95,14 @@ function items(p, git) {
   }
 }
 
-function menuIcon(command, args) {
+function menuIcon(command, args, color) {
+  if (command === "copy") {
+    return div().relative().size(14).flex_none()
+      .child(div().absolute().top(0).left(0).size(10).border_t(2).border_l(2).border_color(color))
+      .child(div().absolute().top(4).left(4).size(10).border(2).border_color(color));
+  }
   const name = command.endsWith(".close") ? "x" : command.endsWith(".rename") ? "square-pen" : command.endsWith(".new") ? "plus" : command === "worktree" ? "git-branch" : command === "app.help" ? "terminal" : command === "app.theme" ? "settings" : command === "pane.split" ? (args?.direction === "down" ? "panel-bottom" : "panel-right") : command === "pane.zoom" ? "square" : "terminal";
-  return `mods/company-menu/${name}.svg`;
+  return svg(`mods/company-menu/${name}.svg`).size(14).flex_none().text_color(color);
 }
 
 function formatShortcut(keys, platform) {
@@ -172,6 +182,7 @@ export default class Menu extends View {
     if (!it) return;
     closeOverlay(props()?.overlay);
     if (it[1] === "worktree") openOverlay({ mod: "company-worktree", kind: "dialog", frame: "none", ...(it[2].action === "open" ? { width: 560, height: 480 } : { width: 440, height: 260 }), props: it[2] });
+    else if (it[1] === "copy") cx.write_to_clipboard(it[2].text);
     else run(it[1], it[2]);
   }
 
@@ -211,7 +222,7 @@ export default class Menu extends View {
             .when(i === this.at, (el) => el.bg(t.selected))
             .hover((s) => s.bg(t.hover))
             .on_click((_e, cx) => this.choose(i, cx))
-            .child(svg(menuIcon(it[1], it[2])).size(14).flex_none().text_color(t.muted))
+            .child(menuIcon(it[1], it[2], t.muted))
             .child(div().flex_1().child(it[0]))
             .child(div().text_size(11).text_color(t.dim).child(shortcut(it[1], it[2])))),
         ),
